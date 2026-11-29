@@ -170,3 +170,13 @@ nibrunnerd probe-manifest --binary ./release --sha256 "$approved_sha256"
 The command verifies a private copy of the executable (up to 90 MiB), then starts a disposable jailed microVM with one vCPU and 512 MiB RAM. The guest receives a read-only system image and the executable. It has no network interface, vsock, customer volume or infrastructure credentials. Guest init runs the executable once with `--drop-manifest` as an unprivileged process in an empty filesystem containing only the binary.
 
 Exit 0 returns the executable’s JSON object on stdout (up to 16 KiB). Exit 3 means the executable returned a failure status or invalid output. Exit 1 means inspection did not establish a result, including a digest mismatch, occupied inspector or timeout. Retry transient inspection failures. A caller may cache the declaration against the approved digest and inspection contract. The caller controls authorization and checks deployment feasibility independently.
+
+## VMM compute admission
+
+A hosting operator can set `NIBRUNNER_COMPUTE_GUARD` to the absolute path of a root-managed admission
+helper. The daemon runs `HELPER check` at startup and reports `versions.computeGuard` when enabled.
+Before each cold boot or snapshot resume it invokes `HELPER exec APP_ID DEPLOYMENT_ID JAILER ARG...`
+inside the prepared mount namespace. The helper must either refuse the launch or use `exec` to replace
+itself with the supplied jailer and arguments, preserving its PID. A helper enforcing a prepaid deadline
+must also supervise the admitted VMM across daemon restarts. Deploy this host configuration before
+enrolling workloads, since existing VMMs retain the admission policy they started under.

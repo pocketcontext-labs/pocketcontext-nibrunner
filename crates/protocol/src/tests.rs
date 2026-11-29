@@ -989,6 +989,7 @@ mod schema {
             capacity,
             allocatable: capacity,
             versions: HostVersions {
+                compute_guard: false,
                 local_volume_resize: false,
                 defer_until_request: true,
                 cpu_quarter_quota: false,

@@ -159,6 +159,9 @@ pub async fn build_host(
             StartupError::Config(format!("HTTP request logs could not be opened: {error}"))
         })?);
 
+    crate::adapters::vm::process::check_compute_guard()
+        .await
+        .map_err(|error| StartupError::Unusable(error.to_string()))?;
     let processes = VmProcesses::new(config.runtime_dir.clone());
     let reaped = reap_stale_snapshots(&config.snapshot_dir, processes.boot_id());
     if reaped.snapshots > 0 {
@@ -342,6 +345,7 @@ pub fn host_versions(host: &Host) -> HostVersions {
         .unwrap_or_else(|_| {
             crate::domain::report::versions::compiled_versions(FIRECRACKER_VERSION, &host.guest_image_version)
         });
+    versions.compute_guard = crate::adapters::vm::process::compute_guard().is_ok_and(|guard| guard.is_some());
     versions.defer_until_request = true;
     versions.local_volume_resize = crate::domain::reconcile::local_resize::capable(host);
     versions

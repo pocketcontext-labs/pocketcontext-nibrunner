@@ -10,6 +10,53 @@ use crate::json_store::{make_directory, read_json, write_json};
 
 const JAILER: &[u8] = include_bytes!(env!("NIBRUNNER_JAILER_PATH"));
 const FIRECRACKER: &[u8] = include_bytes!(env!("NIBRUNNER_FIRECRACKER_PATH"));
+const COMPUTE_GUARD: &str = "NIBRUNNER_COMPUTE_GUARD";
+
+pub(crate) fn compute_guard() -> std::io::Result<Option<PathBuf>> {
+    let Some(path) = std::env::var_os(COMPUTE_GUARD).map(PathBuf::from) else {
+        return Ok(None);
+    };
+    if !path.is_absolute() {
+        return Err(std::io::Error::other(
+            "NIBRUNNER_COMPUTE_GUARD must name an absolute executable",
+        ));
+    }
+    Ok(Some(path))
+}
+
+pub(crate) async fn check_compute_guard() -> std::io::Result<()> {
+    if let Some(path) = compute_guard()? {
+        let mut check = tokio::process::Command::new(path);
+        check.arg("check").kill_on_drop(true);
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), check.status())
+            .await
+            .map_err(|_| std::io::Error::other("compute guard check timed out"))??;
+        if !status.success() {
+            return Err(std::io::Error::other(
+                "the compute admission guard is unavailable",
+            ));
+        }
+    }
+    Ok(())
+}
+
+// The helper must exec the jailer in place so VM records and exit status
+// continue to identify Firecracker after both cold starts and snapshot resumes.
+fn guarded_command(
+    guard: &Path,
+    identity: (&AppId, &protocol::DeploymentId),
+    jailer: &tokio::process::Command,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(guard);
+    command
+        .arg("exec")
+        .arg(identity.0.as_str())
+        .arg(identity.1.as_str())
+        .arg(jailer.as_std().get_program())
+        .args(jailer.as_std().get_args());
+    command
+}
+
 pub const FIRECRACKER_VERSION: &str = env!("NIBRUNNER_FIRECRACKER_VERSION");
 
 const RUNTIME_DIR_MODE: u32 = 0o700;
@@ -239,6 +286,9 @@ impl VmProcesses {
         if boot {
             command.arg("--config-file").arg("/firecracker.json");
         }
+        if let Some(guard) = compute_guard()? {
+            command = guarded_command(&guard, identity, &command);
+        }
         jail.configure_command(&mut command)?;
         self.launch(identity, command, jail, guest_image_version).await
     }
@@ -395,6 +445,30 @@ fn signal(pid: i32, signal: libc::c_int) {
 mod tests {
     use super::*;
     use crate::test_support::app_id;
+
+    #[tokio::test]
+    async fn admission_preserves_jailer_arguments_and_exit_status() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let guard = dir.path().join("guard");
+        let app = app_id();
+        let deployment = crate::test_support::deployment_id();
+        let script = format!("#!/bin/sh\n[ \"$1\" = exec ] && [ \"$2\" = '{}' ] && [ \"$3\" = '{}' ] || exit 90\nshift 3\nexec \"$@\"\n", app.as_str(),deployment.as_str());
+        std::fs::write(&guard, script).unwrap();
+        std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "test \"$1\" = 'space in argument' && exit 23",
+            "fixture",
+            "space in argument",
+        ]);
+        let status = guarded_command(&guard, (&app, &deployment), &command)
+            .status()
+            .await
+            .unwrap();
+        assert_eq!(status.code(), Some(23));
+    }
 
     fn processes(directory: &Path) -> VmProcesses {
         VmProcesses {

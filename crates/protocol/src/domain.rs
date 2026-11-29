@@ -669,6 +669,9 @@ pub enum ExportState {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HostVersions {
+    /// A host-configured admission helper supervises funded VMM processes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compute_guard: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_volume_resize: bool,
     /// This host can stage an on-request deployment without booting it.

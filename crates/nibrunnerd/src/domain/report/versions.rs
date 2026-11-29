@@ -20,6 +20,7 @@ impl VersionsError {
 
 pub fn compiled_versions(firecracker: &str, guest_image: &str) -> HostVersions {
     HostVersions {
+        compute_guard: false,
         local_volume_resize: false,
         defer_until_request: true,
         cpu_quarter_quota: true,

@@ -322,6 +322,10 @@
         "agent": {
           "type": "string"
         },
+        "computeGuard": {
+          "description": "A host-configured admission helper supervises funded VMM processes.",
+          "type": "boolean"
+        },
         "cpuQuarterQuota": {
           "description": "This host can enforce an instance CPU quota in quarter-core units.",
           "type": "boolean"
