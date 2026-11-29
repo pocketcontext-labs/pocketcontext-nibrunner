@@ -24,7 +24,7 @@ pub(crate) fn compute_guard() -> std::io::Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
-pub(crate) async fn check_compute_guard() -> std::io::Result<()> {
+pub async fn check_compute_guard(required: bool) -> std::io::Result<()> {
     if let Some(path) = compute_guard()? {
         let mut check = tokio::process::Command::new(path);
         check.arg("check").kill_on_drop(true);
@@ -36,6 +36,8 @@ pub(crate) async fn check_compute_guard() -> std::io::Result<()> {
                 "the compute admission guard is unavailable",
             ));
         }
+    } else if required {
+        return Err(std::io::Error::other("NIBRUNNER_COMPUTE_GUARD is required"));
     }
     Ok(())
 }

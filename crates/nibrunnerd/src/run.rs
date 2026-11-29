@@ -159,7 +159,7 @@ pub async fn build_host(
             StartupError::Config(format!("HTTP request logs could not be opened: {error}"))
         })?);
 
-    crate::adapters::vm::process::check_compute_guard()
+    crate::adapters::vm::process::check_compute_guard(false)
         .await
         .map_err(|error| StartupError::Unusable(error.to_string()))?;
     let processes = VmProcesses::new(config.runtime_dir.clone());

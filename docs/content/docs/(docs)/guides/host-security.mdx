@@ -173,6 +173,12 @@ Exit 0 returns the executable’s JSON object on stdout (up to 16 KiB). Exit 3 m
 
 ## VMM compute admission
 
+For hosts that require compute admission, configure
+`ExecStartPre=/usr/local/bin/nibrunnerd check-compute-guard` in the daemon's
+systemd unit. This runs the candidate binary and checks the configured helper
+before the daemon can start. Hosts using the default launcher can keep their
+existing unit.
+
 A hosting operator can set `NIBRUNNER_COMPUTE_GUARD` to the absolute path of a root-managed admission
 helper. The daemon runs `HELPER check` at startup and reports `versions.computeGuard` when enabled.
 Before each cold boot or snapshot resume it invokes `HELPER exec APP_ID DEPLOYMENT_ID JAILER ARG...`

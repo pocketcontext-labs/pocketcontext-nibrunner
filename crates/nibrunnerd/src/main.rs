@@ -38,6 +38,15 @@ fn main() -> std::process::ExitCode {
     };
 
     match command {
+        Some(Command::CheckComputeGuard) => {
+            match runtime.block_on(nibrunnerd::adapters::vm::process::check_compute_guard(true)) {
+                Ok(()) => std::process::ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::ExitCode::FAILURE
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         Some(Command::ProbeManifest { binary, sha256, .. }) => {
             use nibrunnerd::adapters::vm::probe;

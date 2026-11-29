@@ -14,6 +14,8 @@ pub(super) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
+    #[command(about = "Require a configured compute admission helper and verify its readiness")]
+    CheckComputeGuard,
     #[cfg(target_os = "linux")]
     #[command(about = "Read the manifest of a digest-approved executable in a disposable microVM")]
     ProbeManifest {
