@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.11.23] - 2026-11-29
+
+### Features
+
+- **host:** Verify required compute admission before daemon startup
+- Admit VMMs through an optional host compute guard
+
 ## [2026.11.22] - 2026-11-28
 
 ### Fixes
