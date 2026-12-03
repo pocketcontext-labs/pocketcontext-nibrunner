@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.0] - 2026-12-03
+
+### Features
+
+- **guest-connections:** Add host-to-guest vsock 51008 control HTTP proxy and PID 1 bridge
+
 ## [2026.11.23] - 2026-11-29
 
 ### Features
