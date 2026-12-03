@@ -468,6 +468,7 @@ impl VmManager {
                 app_id,
                 event,
                 &self.vm_dir.join(app_id.as_str()),
+                &self.working_dir_for(app_id),
                 &self.processes,
                 &self.state,
             )

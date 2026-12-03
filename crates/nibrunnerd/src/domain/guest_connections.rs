@@ -34,6 +34,10 @@ impl GuestConnection {
     pub fn stream(&mut self) -> &mut (impl AsyncRead + AsyncWrite + Unpin) {
         &mut self.wire
     }
+
+    pub fn into_parts(self) -> (BufReader<UnixStream>, GuestActivity) {
+        (self.wire, self._activity)
+    }
 }
 
 async fn current(

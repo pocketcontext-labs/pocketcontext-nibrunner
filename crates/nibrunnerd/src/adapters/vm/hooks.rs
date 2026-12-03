@@ -3,28 +3,37 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::{header, Method, Request};
 use protocol::{
     AppId, DeploymentId, GuestPort, HookEvent, HookOutcome, Ipv4Address, ReportedHook, SecretString,
 };
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use super::process::VmProcesses;
 use crate::clock::now_timestamp;
-use crate::json_store::{read_json, write_json};
+use crate::domain::guest_line;
+use crate::json_store::{read_json, write_json, StoreError};
 use crate::ports::VmError;
 use crate::state::SharedState;
 
 #[derive(Deserialize, Serialize)]
-pub(super) struct LaunchHooks {
-    pub(super) port: GuestPort,
-    pub(super) token: SecretString,
-    deployment: DeploymentId,
+pub(crate) struct LaunchHooks {
+    pub(crate) port: GuestPort,
+    pub(crate) token: SecretString,
+    pub(crate) deployment: DeploymentId,
 }
 
 const FILE: &str = "lifecycle-hooks.json";
 
 impl LaunchHooks {
+    pub(crate) fn read(directory: &Path) -> Result<Option<Self>, StoreError> {
+        read_json(&directory.join(FILE))
+    }
+
     pub(super) fn stage(
         directory: &Path,
         deployment: &DeploymentId,
@@ -95,10 +104,11 @@ impl HookClient {
         app: &AppId,
         event: HookEvent,
         directory: &Path,
+        working_dir: &Path,
         processes: &VmProcesses,
         state: &SharedState,
     ) {
-        let hooks = match read_json::<LaunchHooks>(&directory.join(FILE)) {
+        let hooks = match LaunchHooks::read(directory) {
             Ok(Some(hooks)) => hooks,
             Ok(None) => return,
             Err(error) => {
@@ -115,14 +125,15 @@ impl HookClient {
         {
             return;
         }
-        let Some(address) = record.guest_ipv4 else { return };
+        let address = record.guest_ipv4;
+        let vsock = working_dir.join(guest_contract::vsock::GUEST_VSOCK_FILENAME);
         let http = self.http.clone();
         let timeout = self.timeout;
         let state = state.clone();
         let app = app.clone();
         let send = async move {
             let _guard = guard;
-            let result = send(&http, timeout, &address, &hooks, event).await;
+            let result = send(&http, timeout, &vsock, address.as_ref(), &hooks, event).await;
             state
                 .update_record(&app, |record| {
                     if record.deployment_id == hooks.deployment {
@@ -140,10 +151,59 @@ impl HookClient {
     }
 }
 
+async fn send_over_vsock(
+    vsock: &Path,
+    timeout: Duration,
+    hooks: &LaunchHooks,
+    name: &str,
+) -> Option<HookOutcome> {
+    let stream = crate::unix_socket::connect(vsock).await.ok()?;
+    let mut wire = BufReader::new(stream);
+    let port = guest_contract::vsock::GUEST_CONTROL_HTTP_PORT;
+    wire.write_all(guest_contract::vsock::connect_request(port).as_bytes())
+        .await
+        .ok()?;
+    let reply = guest_line::read(&mut wire, timeout).await?;
+    guest_contract::vsock::read_connect_reply(&reply, port).ok()?;
+    let send = async {
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(wire))
+                .await
+                .map_err(|_| HookOutcome::Unreachable)?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/hooks/{name}"))
+            .header(header::HOST, "127.0.0.1")
+            .header(header::AUTHORIZATION, format!("Bearer {}", hooks.token.expose()))
+            .body(Full::new(Bytes::new()))
+            .map_err(|_| HookOutcome::Error)?;
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(|_| HookOutcome::Unreachable)?;
+        let status = response.status();
+        let _ = response.into_body().collect().await;
+        Ok::<_, HookOutcome>(if status.is_success() {
+            HookOutcome::Ok
+        } else {
+            HookOutcome::Error
+        })
+    };
+    Some(match tokio::time::timeout(timeout, send).await {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(outcome)) => outcome,
+        Err(_) => HookOutcome::Timeout,
+    })
+}
+
 async fn send(
     http: &reqwest::Client,
     timeout: Duration,
-    address: &Ipv4Address,
+    vsock: &Path,
+    address: Option<&Ipv4Address>,
     hooks: &LaunchHooks,
     event: HookEvent,
 ) -> ReportedHook {
@@ -152,19 +212,27 @@ async fn send(
         HookEvent::Resume => "resume",
         HookEvent::Terminate => "terminate",
     };
-    let url = format!("http://{address}:{}/hooks/{name}", hooks.port);
     let started = Instant::now();
-    let response = http
-        .post(url)
-        .bearer_auth(hooks.token.expose())
-        .timeout(timeout)
-        .send()
-        .await;
-    let outcome = match response {
-        Ok(response) if response.status().is_success() => HookOutcome::Ok,
-        Ok(_) => HookOutcome::Error,
-        Err(error) if error.is_timeout() => HookOutcome::Timeout,
-        Err(_) => HookOutcome::Unreachable,
+    let outcome = match send_over_vsock(vsock, timeout, hooks, name).await {
+        Some(outcome) => outcome,
+        None => match address {
+            Some(address) => {
+                let url = format!("http://{address}:{}/hooks/{name}", hooks.port);
+                let response = http
+                    .post(url)
+                    .bearer_auth(hooks.token.expose())
+                    .timeout(timeout)
+                    .send()
+                    .await;
+                match response {
+                    Ok(response) if response.status().is_success() => HookOutcome::Ok,
+                    Ok(_) => HookOutcome::Error,
+                    Err(error) if error.is_timeout() => HookOutcome::Timeout,
+                    Err(_) => HookOutcome::Unreachable,
+                }
+            }
+            None => HookOutcome::Unreachable,
+        },
     };
     ReportedHook {
         time: now_timestamp(),
@@ -282,14 +350,16 @@ mod tests {
             (HookEvent::Resume, HookOutcome::Ok),
             (HookEvent::Terminate, HookOutcome::Timeout),
         ] {
-            client.call(&app, event, dir.path(), &process, &state).await;
+            client
+                .call(&app, event, dir.path(), dir.path(), &process, &state)
+                .await;
             let _completed = client.sequence(&app).await;
             let report = state.record(&app).await.unwrap().last_hook.unwrap();
             assert_eq!((report.event, report.outcome), (event, expected));
         }
         server.await.unwrap();
         client
-            .call(&app, HookEvent::Suspend, dir.path(), &process, &state)
+            .call(&app, HookEvent::Suspend, dir.path(), dir.path(), &process, &state)
             .await;
         assert_eq!(
             state.record(&app).await.unwrap().last_hook.unwrap().outcome,
@@ -302,7 +372,14 @@ mod tests {
             })
             .await;
         client
-            .call(&app, HookEvent::Terminate, dir.path(), &process, &state)
+            .call(
+                &app,
+                HookEvent::Terminate,
+                dir.path(),
+                dir.path(),
+                &process,
+                &state,
+            )
             .await;
         assert!(state.record(&app).await.unwrap().last_hook.is_none());
     }

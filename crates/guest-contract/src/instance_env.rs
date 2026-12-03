@@ -279,6 +279,14 @@ pub fn parse_instance_env(text: &str) -> Result<InstanceConfig, InstanceEnvError
 }
 
 impl InstanceConfig {
+    pub fn hook_port(&self) -> Option<u16> {
+        self.environment
+            .iter()
+            .find(|(name, _)| name == "NIBRUN_HOOK_PORT")
+            .and_then(|(_, value)| value.parse::<u16>().ok())
+            .filter(|port| *port > 0)
+    }
+
     pub fn tenant_environment(&self) -> Vec<(String, String)> {
         let mut owned = vec![
             ("NIBRUN_HTTP_PORT".to_string(), self.http_port.to_string()),

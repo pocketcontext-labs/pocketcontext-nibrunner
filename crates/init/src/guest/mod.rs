@@ -1,5 +1,6 @@
 mod channels;
 mod control;
+mod control_http;
 mod cron;
 mod filesystem;
 mod identity;
