@@ -12,7 +12,7 @@ use crate::domain::metrics::{HostMetrics, Outcome};
 use tokio::sync::RwLock;
 
 use crate::adapters::proxy::forward::{
-    forward, hostname_of, note_the_hop, say, ProxyBody, Unreachable, Upstreams,
+    forward, hostname_of, note_the_hop, preparing_app, say, ProxyBody, Unreachable, Upstreams,
 };
 use crate::adapters::proxy::http_log::{HttpRequestLog, HttpRequestRecord};
 use crate::adapters::proxy::jwks::{self, JwksCache};
@@ -333,6 +333,8 @@ impl Router {
                     (response, Outcome::Refused)
                 }
                 Ok(permit) => {
+                    let html_waiting_page = wants_waiting_page(&request);
+                    let head_only = request.method() == hyper::Method::HEAD;
                     let open =
                         super::forward::ForwardedRequest::new(self.metrics.proxy.open(&route.app_id), permit);
                     let upstream = self.upstreams.to(&route.app_id).await;
@@ -342,6 +344,14 @@ impl Router {
                     self.metrics
                         .proxy
                         .app_answered(&route.app_id, response.status(), reached);
+                    let response = if html_waiting_page
+                        && response.status() == StatusCode::SERVICE_UNAVAILABLE
+                        && !is_html_response(&response)
+                    {
+                        preparing_app(head_only)
+                    } else {
+                        response
+                    };
                     let outcome = if reached {
                         Outcome::Served
                     } else {
@@ -365,6 +375,37 @@ impl Router {
         }
         (response, outcome, Some(route))
     }
+}
+
+fn wants_waiting_page(request: &Request<Incoming>) -> bool {
+    let method = request.method();
+    if method != hyper::Method::GET && method != hyper::Method::HEAD {
+        return false;
+    }
+    let path = request.uri().path();
+    if path == "/api"
+        || path.starts_with("/api/")
+        || path == "/mcp"
+        || path.starts_with("/mcp/")
+        || path == "/up"
+        || path == "/healthz"
+    {
+        return false;
+    }
+    request
+        .headers()
+        .get_all(hyper::header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| value.to_ascii_lowercase().contains("text/html"))
+}
+
+fn is_html_response(response: &Response<ProxyBody>) -> bool {
+    response
+        .headers()
+        .get(hyper::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().contains("text/html"))
 }
 
 pub(super) fn without_nagle(stream: tokio::net::TcpStream) -> tokio::net::TcpStream {
@@ -1697,6 +1738,121 @@ mod tests {
                 "{} holds 2 certificate(s) that could not be parsed as X.509",
                 pool.display()
             )
+        );
+    }
+
+    async fn routed_to_unavailable_upstream(content_type: &'static str, body: &'static str) -> u16 {
+        let upstream = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let host_port = HostPort::new(upstream.local_addr().unwrap().port()).unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = upstream.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let service = service_fn(move |_request: Request<Incoming>| async move {
+                        let response = Response::builder()
+                            .status(StatusCode::SERVICE_UNAVAILABLE)
+                            .header("content-type", content_type)
+                            .body(http_body_util::Full::new(bytes::Bytes::from_static(
+                                body.as_bytes(),
+                            )))
+                            .unwrap();
+                        Ok::<_, std::convert::Infallible>(response)
+                    });
+                    let _ = http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+        let router = Router::new(std::sync::Arc::new(HostMetrics::new()), None);
+        router
+            .apply(RouteTable::from_targets(&renderable_routes(&[instance_record(
+                |record| record.host_port = Some(host_port),
+            )])))
+            .await;
+        serving(router).await
+    }
+
+    #[tokio::test]
+    async fn a_browser_visiting_an_unavailable_app_sees_a_self_refreshing_waiting_page() {
+        let port =
+            routed_to_unavailable_upstream("application/json", r#"{"error":"temporarily unavailable"}"#)
+                .await;
+
+        let browser = asked(
+            port,
+            "GET / HTTP/1.0\r\nHost: app-1.apps.example.com\r\nAccept: text/html,application/xhtml+xml\r\n\r\n",
+        )
+        .await;
+        assert!(browser.starts_with("HTTP/1.0 503 "), "{browser}");
+        assert!(
+            browser.contains("content-type: text/html; charset=utf-8"),
+            "{browser}"
+        );
+        assert!(browser.contains("retry-after: 3"), "{browser}");
+        assert!(browser.contains("Preparing your app"), "{browser}");
+
+        let head = asked(
+            port,
+            "HEAD / HTTP/1.0\r\nHost: app-1.apps.example.com\r\nAccept: text/html\r\n\r\n",
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.0 503 "), "{head}");
+        assert!(head.contains("content-type: text/html; charset=utf-8"), "{head}");
+        assert!(head.ends_with("\r\n\r\n"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn api_clients_and_app_html_pages_keep_the_upstreams_own_503_response() {
+        let json_port =
+            routed_to_unavailable_upstream("application/json", r#"{"error":"temporarily unavailable"}"#)
+                .await;
+
+        let api_client = asked(
+            json_port,
+            "GET / HTTP/1.0\r\nHost: app-1.apps.example.com\r\nAccept: application/json\r\n\r\n",
+        )
+        .await;
+        assert!(api_client.starts_with("HTTP/1.0 503 "), "{api_client}");
+        assert!(
+            api_client.ends_with(r#"{"error":"temporarily unavailable"}"#),
+            "{api_client}"
+        );
+
+        let api_path = asked(
+            json_port,
+            "GET /api/items HTTP/1.0\r\nHost: app-1.apps.example.com\r\nAccept: text/html\r\n\r\n",
+        )
+        .await;
+        assert!(
+            api_path.ends_with(r#"{"error":"temporarily unavailable"}"#),
+            "{api_path}"
+        );
+
+        let mcp_path = asked(
+            json_port,
+            "GET /mcp HTTP/1.0\r\nHost: app-1.apps.example.com\r\nAccept: text/html\r\n\r\n",
+        )
+        .await;
+        assert!(
+            mcp_path.ends_with(r#"{"error":"temporarily unavailable"}"#),
+            "{mcp_path}"
+        );
+
+        let custom_html_port =
+            routed_to_unavailable_upstream("text/html; charset=utf-8", "<h1>Custom maintenance</h1>").await;
+        let custom_html = asked(
+            custom_html_port,
+            "GET / HTTP/1.0\r\nHost: app-1.apps.example.com\r\nAccept: text/html\r\n\r\n",
+        )
+        .await;
+        assert!(
+            custom_html.ends_with("<h1>Custom maintenance</h1>"),
+            "{custom_html}"
         );
     }
 }

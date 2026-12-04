@@ -351,6 +351,54 @@ pub fn note_the_hop(headers: &mut hyper::HeaderMap, peer: IpAddr, secure: bool, 
     }
 }
 
+const PREPARING_APP_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="3">
+<title>Preparing your app…</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #fafafa;
+    color: #18181b;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: #111113; color: #f4f4f5; }
+    p { color: #a1a1aa; }
+    .ring { border-color: #27272a; border-top-color: #f4f4f5; }
+  }
+  main { text-align: center; padding: 24px; max-width: 380px; }
+  .ring {
+    width: 24px;
+    height: 24px;
+    margin: 0 auto 16px;
+    border: 2px solid #e4e4e7;
+    border-top-color: #18181b;
+    border-radius: 50%;
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  h1 { margin: 0 0 8px; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
+  p { margin: 0; font-size: 14px; line-height: 1.5; color: #52525b; }
+</style>
+</head>
+<body>
+<main>
+  <div class="ring" aria-hidden="true"></div>
+  <h1>Preparing your app…</h1>
+  <p>This page will refresh automatically.</p>
+</main>
+</body>
+</html>
+"#;
+
 pub fn say(status: StatusCode, message: &str) -> Response<ProxyBody> {
     Response::builder()
         .status(status)
@@ -362,6 +410,22 @@ pub fn say(status: StatusCode, message: &str) -> Response<ProxyBody> {
                 .map_err(|never| match never {})
                 .boxed(),
         )
+        .expect("a constant response is always buildable")
+}
+
+pub(crate) fn preparing_app(head_only: bool) -> Response<ProxyBody> {
+    let body = if head_only {
+        Bytes::new()
+    } else {
+        Bytes::from_static(PREPARING_APP_HTML.as_bytes())
+    };
+    Response::builder()
+        .status(StatusCode::SERVICE_UNAVAILABLE)
+        .header("content-type", "text/html; charset=utf-8")
+        .header("cache-control", "no-store")
+        .header("retry-after", "3")
+        .header("connection", "close")
+        .body(Full::new(body).map_err(|never| match never {}).boxed())
         .expect("a constant response is always buildable")
 }
 
