@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.1] - 2026-12-04
+
+### Features
+
+- **proxy:** Render self-refreshing waiting page for browser 503 responses
+
 ## [2026.12.0] - 2026-12-03
 
 ### Features
