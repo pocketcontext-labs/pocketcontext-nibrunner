@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.2] - 2026-12-05
+
+### Features
+
+- **resources:** Add proportional cpu.weight, parent cgroup host reserves, and overhead-inclusive RAM admission
+
+### Fixes
+
+- **vm:** Reset cpu.max and cpu.weight explicitly when reusing jailer cgroups
+
 ## [2026.12.1] - 2026-12-04
 
 ### Features
