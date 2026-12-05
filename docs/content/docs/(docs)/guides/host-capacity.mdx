@@ -131,9 +131,10 @@ in desired state supplies both values; no additional host configuration is neede
 
 | Resource | Host limit |
 | --- | --- |
-| CPU | `vcpuCount` host CPUs in aggregate, over each 100 ms period. |
-| Memory | `memoryMib` plus 64 MiB and 12.5% of guest RAM for Firecracker and kernel overhead. |
-| Swap | Disabled for the VM process. |
+| CPU | Either proportional `cpuWeight` (`1`–`10000`, sharing host CPU without a per-VM cap) or a `cpu.max` cap of `cpuQuarters` quarter-cores (defaulting to `vcpuCount` host CPUs over each 100 ms period). |
+| Memory | `memoryMib` plus 64 MiB and 12.5% of guest RAM for Firecracker and kernel overhead. Admission accounts for this full ceiling per running VM. |
+| Swap | Disabled for the VM process and the tenant parent cgroup. |
+| Parent cgroup (`nibrunner-jailer`) | `cpu.weight=100`, aggregate `cpu.max` leaving `host_cpu_reserve` (default `max(1, vcpus / 8)`) for SSH and host services, aggregate `memory.max` equal to the guest memory budget, and `pids.max=max(512, max_apps * 64)`. |
 
 For example, a VM with 1 vCPU and 256 MiB of guest RAM has a 100% CPU ceiling and
 a 352 MiB host memory ceiling. CPU limits throttle the whole VMM, including its

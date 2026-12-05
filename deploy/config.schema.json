@@ -25,6 +25,18 @@
       "description": "Private byte streams to guest services, bound to the app's current deployment.",
       "$ref": "#/$defs/guest_connections"
     },
+    "host_cpu_reserve": {
+      "description": "Optional host vCPUs reserved outside `nibrunner-jailer` for SSH and host services.\nAbsent reserves `max(1, vcpus / 8)` on multi-CPU hosts.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "host_memory_reserve_mib": {
+      "description": "Optional host RAM reserved for the kernel and host daemons, in MiB. Absent reserves 1024 MiB.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
     "host_security": {
       "description": "Explicitly managed whole-device storage for snapshots and ZeroFS caches. Absent leaves\nmounting to the operator. Devices without filesystem signatures are initialized,\ndiscarding any unrecognized raw contents.\nAbsent enforces every host requirement. Present only on a host whose operator accepts\na weaker one.",
       "$ref": "#/$defs/host_security"

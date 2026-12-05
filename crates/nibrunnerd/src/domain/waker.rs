@@ -807,7 +807,9 @@ mod tests {
         assert_eq!(
             waker.wake(&app_id()).await.unwrap_err(),
             WakeRefusal::NoRoom {
-                shortfall_mib: u64::from(protocol::DEFAULT_INSTANCE_RESOURCES.memory_mib)
+                shortfall_mib: crate::domain::report::capacity::vm_memory_footprint_mib(
+                    protocol::DEFAULT_INSTANCE_RESOURCES.memory_mib
+                )
             }
         );
     }

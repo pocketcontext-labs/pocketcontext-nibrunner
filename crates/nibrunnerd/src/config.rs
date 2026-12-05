@@ -250,6 +250,10 @@ pub struct HostStorage {
 pub struct HostConfig {
     pub lifecycle_hook_timeout_seconds: std::num::NonZeroU16,
     pub max_concurrent_vm_starts: std::num::NonZeroU16,
+    /// Optional number of host vCPUs reserved outside `nibrunner-jailer` for SSH and host services.
+    pub host_cpu_reserve: Option<u32>,
+    /// Optional host memory reserve in MiB subtracted from total RAM before admitting guests.
+    pub host_memory_reserve_mib: Option<u64>,
     /// How many apps this host is laid out for. Everything that counts slots follows from it —
     /// the ring the allocator walks, the loopback ports reserved, the nbd minors the module is
     /// loaded with, the conntrack table's size, what the metrics page calls the total — and
@@ -363,6 +367,13 @@ mod file {
         /// Host-wide bound on simultaneous VM boots and snapshot restores. Required, from 1 to 65535.
         /// `install` writes 2; changing it requires `nibrunnerd start`.
         pub(super) max_concurrent_vm_starts: Option<std::num::NonZeroU16>,
+        /// Optional host vCPUs reserved outside `nibrunner-jailer` for SSH and host services.
+        /// Absent reserves `max(1, vcpus / 8)` on multi-CPU hosts.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub(super) host_cpu_reserve: Option<u32>,
+        /// Optional host RAM reserved for the kernel and host daemons, in MiB. Absent reserves 1024 MiB.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub(super) host_memory_reserve_mib: Option<u64>,
         /// Cron registration and scheduling policy for every app on this host.
         pub(super) cron: Option<Cron>,
         /// Explicitly managed whole-device storage for snapshots and ZeroFS caches. Absent leaves
@@ -866,6 +877,8 @@ impl HostConfig {
                 "max_concurrent_vm_starts",
                 document.max_concurrent_vm_starts,
             )?,
+            host_cpu_reserve: document.host_cpu_reserve,
+            host_memory_reserve_mib: document.host_memory_reserve_mib,
             max_apps,
             cron,
             host_security: HostSecurityConfig {
@@ -1007,6 +1020,8 @@ impl HostConfig {
             host_services: None,
             lifecycle_hook_timeout_seconds: std::num::NonZeroU16::new(10).expect("a positive timeout"),
             max_concurrent_vm_starts: std::num::NonZeroU16::new(2).expect("a positive start limit"),
+            host_cpu_reserve: None,
+            host_memory_reserve_mib: None,
             logs: LogsConfig::default(),
             export_store_url: state_dir.join("export-store").display().to_string(),
             export_staging_dir: state_dir.join("exports"),
@@ -1106,6 +1121,8 @@ impl HostConfig {
             }),
             lifecycle_hook_timeout_seconds: std::num::NonZeroU16::new(10).expect("a positive timeout"),
             max_concurrent_vm_starts: std::num::NonZeroU16::new(2).expect("a positive start limit"),
+            host_cpu_reserve: None,
+            host_memory_reserve_mib: None,
             logs: LogsConfig::default(),
             export_store_url: "s3://nibrunner-exports-eu-west-2-123456789012/exports".to_string(),
             export_staging_dir: PathBuf::from("/var/lib/nibrunner/exports"),
@@ -1230,6 +1247,8 @@ impl HostConfig {
             }),
             lifecycle_hook_timeout_seconds: Some(self.lifecycle_hook_timeout_seconds),
             max_concurrent_vm_starts: Some(self.max_concurrent_vm_starts),
+            host_cpu_reserve: self.host_cpu_reserve,
+            host_memory_reserve_mib: self.host_memory_reserve_mib,
             logs: Some(file::Logs {
                 keep_mib_per_app: Some(self.logs.keep_bytes_per_app / BYTES_PER_MEBIBYTE),
             }),

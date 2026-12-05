@@ -163,7 +163,10 @@ mod tests {
         assert_eq!(report.capacity.memory_mib, host.guest_memory_budget_mib());
         assert_eq!(
             report.allocatable.memory_mib,
-            host.guest_memory_budget_mib() - u64::from(protocol::DEFAULT_INSTANCE_RESOURCES.memory_mib)
+            host.guest_memory_budget_mib()
+                - crate::domain::report::capacity::vm_memory_footprint_mib(
+                    protocol::DEFAULT_INSTANCE_RESOURCES.memory_mib
+                )
         );
     }
 

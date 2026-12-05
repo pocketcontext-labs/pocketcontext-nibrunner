@@ -330,6 +330,10 @@
           "description": "This host can enforce an instance CPU quota in quarter-core units.",
           "type": "boolean"
         },
+        "cpuWeight": {
+          "description": "This host can apply a proportional cgroup v2 CPU weight without a per-VM CPU quota cap.",
+          "type": "boolean"
+        },
         "deferUntilRequest": {
           "description": "This host can stage an on-request deployment without booting it.",
           "type": "boolean"

@@ -608,6 +608,7 @@ pub(crate) mod tests {
                 local_volume_resize: false,
                 defer_until_request: true,
                 cpu_quarter_quota: false,
+                cpu_weight: false,
                 agent: "0.1.0".into(),
                 guest_image: "test".into(),
                 zerofs: "none".into(),

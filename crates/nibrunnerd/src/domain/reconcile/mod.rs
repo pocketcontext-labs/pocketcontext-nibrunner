@@ -1436,7 +1436,7 @@ mod tests {
     }
 
     const WAITING_FOR_ONE_MORE: &str =
-        "waiting to be started: its host is 256 MiB short of the memory it needs";
+        "waiting to be started: its host is 352 MiB short of the memory it needs";
 
     #[tokio::test]
     async fn a_wave_of_starts_boots_what_the_memory_fits_in_document_order_and_leaves_the_rest_waiting() {
@@ -1563,7 +1563,10 @@ mod tests {
         let replaced = host.state.record(&nth_app(1)).await.unwrap();
         assert_eq!(replaced.state, InstanceState::Pending);
         assert_eq!(replaced.deployment_id.as_str(), "dep-2");
-        assert_eq!(replaced.message.as_ref().unwrap().as_str(), WAITING_FOR_ONE_MORE);
+        assert_eq!(
+            replaced.message.as_ref().unwrap().as_str(),
+            "waiting to be started: its host is 288 MiB short of the memory it needs"
+        );
         assert_eq!(replaced.start_attempts, NO_START_ATTEMPTS);
     }
 

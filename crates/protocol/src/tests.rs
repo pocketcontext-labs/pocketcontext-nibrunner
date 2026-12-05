@@ -993,6 +993,7 @@ mod schema {
                 local_volume_resize: false,
                 defer_until_request: true,
                 cpu_quarter_quota: false,
+                cpu_weight: false,
                 agent: "0.1.0".into(),
                 guest_image: "2026.8.3-1".into(),
                 zerofs: "0.5.0".into(),
@@ -1535,4 +1536,58 @@ fn host_s3_round_trips_and_refuses_a_workload_identity_beside_it() {
     assert!(error.to_string().contains("hostServices.s3"), "{error}");
     document["hostServices"] = serde_json::json!({ "s3": true, "smtp": true });
     assert!(serde_json::from_value::<DesiredInstance>(document).is_err());
+}
+
+#[test]
+fn instance_resources_accept_proportional_cpu_weight_and_reject_invalid_combinations() {
+    let validator = jsonschema::validator_for(&schemars::schema_for!(DesiredInstance).to_value()).unwrap();
+    let mut document = instance_json();
+    document["config"]["resources"] = serde_json::json!({
+        "vcpuCount": 2,
+        "memoryMib": 1280,
+        "cpuWeight": 500
+    });
+    assert!(validator.is_valid(&document));
+    let parsed: DesiredInstance = serde_json::from_value(document.clone()).unwrap();
+    assert_eq!(parsed.config.resources.cpu_weight, Some(500));
+    assert_eq!(parsed.config.resources.cpu_quarters, None);
+
+    for (bad, schema_rejects) in [
+        (serde_json::json!({ "vcpuCount": 0, "memoryMib": 256 }), true),
+        (serde_json::json!({ "vcpuCount": 1, "memoryMib": 0 }), true),
+        (
+            serde_json::json!({ "vcpuCount": 1, "memoryMib": 256, "cpuWeight": 0 }),
+            true,
+        ),
+        (
+            serde_json::json!({ "vcpuCount": 1, "memoryMib": 256, "cpuWeight": 10_001 }),
+            true,
+        ),
+        (
+            serde_json::json!({ "vcpuCount": 1, "memoryMib": 256, "cpuQuarters": 0 }),
+            true,
+        ),
+        (
+            serde_json::json!({ "vcpuCount": 1, "memoryMib": 256, "cpuQuarters": 5 }),
+            false,
+        ),
+        (
+            serde_json::json!({ "vcpuCount": 1, "memoryMib": 256, "cpuQuarters": 2, "cpuWeight": 200 }),
+            true,
+        ),
+    ] {
+        document["config"]["resources"] = bad;
+        if schema_rejects {
+            assert!(
+                !validator.is_valid(&document),
+                "invalid resources should fail schema validation: {}",
+                document["config"]["resources"]
+            );
+        }
+        assert!(
+            serde_json::from_value::<DesiredInstance>(document.clone()).is_err(),
+            "invalid resources should fail deserialization: {}",
+            document["config"]["resources"]
+        );
+    }
 }

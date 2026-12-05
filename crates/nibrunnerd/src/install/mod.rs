@@ -393,6 +393,7 @@ fn stamp_versions(config: &HostConfig, guest_image: String) -> Result<(), Instal
         local_volume_resize: false,
         defer_until_request: true,
         cpu_quarter_quota: true,
+        cpu_weight: true,
         agent: env!("CARGO_PKG_VERSION").to_string(),
         guest_image,
         zerofs: match config.volumes {

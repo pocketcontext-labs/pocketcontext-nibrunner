@@ -24,6 +24,8 @@ LimitNOFILE=524288
 # Nothing this daemon does stops a tenant, and neither should its death: at the memory
 # ceiling the kernel picked it over the microVMs it exists to manage.
 OOMScoreAdjust=-1000
+CPUWeight=500
+MemoryLow=256M
 
 # Legacy VMMs and jailers still launching can sit in this unit's cgroup, which systemd's
 # default KillMode empties on stop. Their separate sessions do not protect them from it,

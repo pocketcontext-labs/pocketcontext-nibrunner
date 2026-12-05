@@ -199,6 +199,7 @@ mod tests {
         fields.layer_digests = vec![Sha256Digest::parse("a".repeat(64)).unwrap()];
         fields.resources = InstanceResources {
             cpu_quarters: None,
+            cpu_weight: None,
             vcpu_count: 4,
             memory_mib: 4_096,
         };

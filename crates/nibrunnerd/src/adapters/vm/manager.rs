@@ -250,6 +250,7 @@ impl VmManager {
             &working_dir,
             slot.slot,
             request.desired.config.resources.cpu_quarters,
+            request.desired.config.resources.cpu_weight,
             config,
         )
         .map_err(|error| VmError::Host(error.message()))?;

@@ -834,18 +834,34 @@
             "null"
           ],
           "format": "uint32",
-          "minimum": 0
+          "minimum": 1
+        },
+        "cpuWeight": {
+          "description": "Optional cgroup v2 proportional CPU weight (1–10000). Shares host CPU without a per-VM quota cap.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 1
         },
         "memoryMib": {
           "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 1
         },
         "vcpuCount": {
           "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 1
         }
+      },
+      "not": {
+        "required": [
+          "cpuQuarters",
+          "cpuWeight"
+        ]
       },
       "required": [
         "vcpuCount",

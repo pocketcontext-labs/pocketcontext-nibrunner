@@ -477,19 +477,102 @@ pub struct ActivationPolicy {
 pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 300_000;
 pub const DEFAULT_IDLE_TIMEOUT: IdleTimeoutMs = IdleTimeoutMs(DEFAULT_IDLE_TIMEOUT_MS);
 
+pub const MIN_CPU_WEIGHT: u32 = 1;
+pub const MAX_CPU_WEIGHT: u32 = 10_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(!try_from, transform = instance_resources_rules))]
+#[serde(rename_all = "camelCase", try_from = "InstanceResourcesFields")]
 pub struct InstanceResources {
     /// Optional host CPU quota in quarter-core units. Guest topology remains integral.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_quarters: Option<u32>,
+    /// Optional cgroup v2 proportional CPU weight (1–10000). Shares host CPU without a per-VM quota cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_weight: Option<u32>,
     pub vcpu_count: u32,
     pub memory_mib: u32,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstanceResourcesFields {
+    #[serde(default)]
+    cpu_quarters: Option<u32>,
+    #[serde(default)]
+    cpu_weight: Option<u32>,
+    vcpu_count: u32,
+    memory_mib: u32,
+}
+
+impl TryFrom<InstanceResourcesFields> for InstanceResources {
+    type Error = InvalidValue;
+
+    fn try_from(fields: InstanceResourcesFields) -> Result<Self, Self::Error> {
+        if fields.vcpu_count == 0 {
+            return Err(InvalidValue::new_public("vcpuCount must be at least 1"));
+        }
+        if fields.memory_mib == 0 {
+            return Err(InvalidValue::new_public("memoryMib must be at least 1"));
+        }
+        if fields.cpu_quarters.is_some() && fields.cpu_weight.is_some() {
+            return Err(InvalidValue::new_public(
+                "cpuQuarters and cpuWeight cannot both be set",
+            ));
+        }
+        if let Some(quarters) = fields.cpu_quarters {
+            if quarters == 0 || u64::from(quarters) > u64::from(fields.vcpu_count) * 4 {
+                return Err(InvalidValue::new_public(
+                    "cpuQuarters must be at least 1 and fit the configured vcpuCount",
+                ));
+            }
+        }
+        if let Some(weight) = fields.cpu_weight {
+            if !(MIN_CPU_WEIGHT..=MAX_CPU_WEIGHT).contains(&weight) {
+                return Err(InvalidValue::new_public("cpuWeight must be between 1 and 10000"));
+            }
+        }
+        Ok(Self {
+            cpu_quarters: fields.cpu_quarters,
+            cpu_weight: fields.cpu_weight,
+            vcpu_count: fields.vcpu_count,
+            memory_mib: fields.memory_mib,
+        })
+    }
+}
+
+#[cfg(feature = "schema")]
+fn instance_resources_rules(schema: &mut schemars::Schema) {
+    schema.insert(
+        "not".into(),
+        serde_json::json!({ "required": ["cpuQuarters", "cpuWeight"] }),
+    );
+    if let Some(properties) = schema
+        .get_mut("properties")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for field in ["vcpuCount", "memoryMib", "cpuQuarters"] {
+            if let Some(entry) = properties
+                .get_mut(field)
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                entry.insert("minimum".into(), serde_json::json!(1));
+            }
+        }
+        if let Some(entry) = properties
+            .get_mut("cpuWeight")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            entry.insert("minimum".into(), serde_json::json!(MIN_CPU_WEIGHT));
+            entry.insert("maximum".into(), serde_json::json!(MAX_CPU_WEIGHT));
+        }
+    }
+}
+
 pub const DEFAULT_INSTANCE_RESOURCES: InstanceResources = InstanceResources {
     cpu_quarters: None,
+    cpu_weight: None,
     vcpu_count: 1,
     memory_mib: 256,
 };
@@ -680,6 +763,9 @@ pub struct HostVersions {
     /// This host can enforce an instance CPU quota in quarter-core units.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cpu_quarter_quota: bool,
+    /// This host can apply a proportional cgroup v2 CPU weight without a per-VM CPU quota cap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cpu_weight: bool,
     pub agent: String,
     pub guest_image: String,
     pub zerofs: String,

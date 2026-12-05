@@ -23,7 +23,9 @@ use crate::adapters::volumes::local_file::LocalFileVolumes;
 use crate::adapters::volumes::zerofs::{ZerofsFilesystem, ZerofsVolumes};
 use crate::config::HostConfig;
 use crate::desired::DesiredStateCache;
-use crate::domain::report::capacity::{guest_memory_mib, read_host_memory_mib};
+use crate::domain::report::capacity::{
+    guest_memory_mib_with_reserve, read_host_memory_mib, read_vcpu_count, HOST_BASELINE_MIB,
+};
 use crate::domain::restarts::RestartRecorder;
 use crate::domain::waker::{AppWaker, QueuedWaker};
 use crate::host::Host;
@@ -263,6 +265,23 @@ pub async fn build_host(
         None
     };
 
+    let host_vcpus = read_vcpu_count();
+    let host_cpu_reserve = config
+        .host_cpu_reserve
+        .unwrap_or_else(|| crate::adapters::vm::limits::default_host_cpu_reserve(host_vcpus));
+    let guest_memory_mib = guest_memory_mib_with_reserve(
+        read_host_memory_mib(),
+        shared_cache_mib,
+        config.host_memory_reserve_mib.unwrap_or(HOST_BASELINE_MIB),
+    );
+    crate::adapters::vm::limits::configure_host_cgroups(
+        host_vcpus,
+        host_cpu_reserve,
+        guest_memory_mib,
+        config.max_apps,
+    )
+    .map_err(|error| StartupError::Unusable(format!("host cgroups could not be configured: {error}")))?;
+
     let host = Arc::new(Host {
         persist_lock: Default::default(),
         egress: Default::default(),
@@ -273,7 +292,7 @@ pub async fn build_host(
         )),
         cron_runs: Arc::new(crate::domain::cron::runs::CronRuns::default()),
         customer_volumes,
-        guest_memory_mib: guest_memory_mib(read_host_memory_mib(), shared_cache_mib),
+        guest_memory_mib,
         guest_image_version,
         state,
         allocator: allocator.clone(),
@@ -347,6 +366,8 @@ pub fn host_versions(host: &Host) -> HostVersions {
         });
     versions.compute_guard = crate::adapters::vm::process::compute_guard().is_ok_and(|guard| guard.is_some());
     versions.defer_until_request = true;
+    versions.cpu_quarter_quota = true;
+    versions.cpu_weight = true;
     versions.local_volume_resize = crate::domain::reconcile::local_resize::capable(host);
     versions
 }

@@ -11,17 +11,33 @@ pub struct FilesystemSpace {
     pub available_bytes: u64,
 }
 
-pub const HOST_BASELINE_MIB: u64 = 640;
+pub const HOST_BASELINE_MIB: u64 = 1024;
+const VM_MEMORY_OVERHEAD_MIB: u64 = 64;
+const VM_MEMORY_OVERHEAD_DIVISOR: u64 = 8;
+
+/// Host RAM a running microVM can claim under its cgroup ceiling: guest RAM plus VMM and KVM overhead.
+pub const fn vm_memory_footprint_mib(memory_mib: u32) -> u64 {
+    let guest = memory_mib as u64;
+    guest + VM_MEMORY_OVERHEAD_MIB + guest.div_ceil(VM_MEMORY_OVERHEAD_DIVISOR)
+}
 
 pub fn guest_memory_mib(host_memory_mib: u64, storage_cache_mib: u64) -> u64 {
+    guest_memory_mib_with_reserve(host_memory_mib, storage_cache_mib, HOST_BASELINE_MIB)
+}
+
+pub fn guest_memory_mib_with_reserve(
+    host_memory_mib: u64,
+    storage_cache_mib: u64,
+    host_reserve_mib: u64,
+) -> u64 {
     host_memory_mib
         .saturating_sub(storage_cache_mib)
-        .saturating_sub(HOST_BASELINE_MIB)
+        .saturating_sub(host_reserve_mib)
 }
 
 /// How many apps of `memory_mib` each are up at once in what a host has for guests.
 pub fn apps_up_at_once(guest_memory_mib: u64, memory_mib: u32) -> u32 {
-    apps_that_fit(guest_memory_mib, u64::from(memory_mib))
+    apps_that_fit(guest_memory_mib, vm_memory_footprint_mib(memory_mib))
 }
 
 /// How many apps taking `bytes_each` of the disk its budget holds.
@@ -54,7 +70,10 @@ pub fn committed_resources(records: &[InstanceRecord]) -> Vec<InstanceResources>
 }
 
 fn committed_memory_mib(committed: &[InstanceResources]) -> u64 {
-    committed.iter().map(|entry| u64::from(entry.memory_mib)).sum()
+    committed
+        .iter()
+        .map(|entry| vm_memory_footprint_mib(entry.memory_mib))
+        .sum()
 }
 
 /// What this host is short of bringing `app_id` up wanting `wanted`, beside everything else it
@@ -94,7 +113,8 @@ pub fn memory_shortfall_mib(
     committed: &[InstanceResources],
     wanted: &InstanceResources,
 ) -> u64 {
-    (committed_memory_mib(committed) + u64::from(wanted.memory_mib)).saturating_sub(host_memory_mib)
+    (committed_memory_mib(committed) + vm_memory_footprint_mib(wanted.memory_mib))
+        .saturating_sub(host_memory_mib)
 }
 
 pub fn read_host_memory_mib() -> u64 {
@@ -148,7 +168,7 @@ mod tests {
     use crate::test_support::instance_record;
     use protocol::{AppId, DEFAULT_INSTANCE_RESOURCES};
 
-    const APP_MEMORY_MIB: u64 = DEFAULT_INSTANCE_RESOURCES.memory_mib as u64;
+    const APP_MEMORY_MIB: u64 = vm_memory_footprint_mib(DEFAULT_INSTANCE_RESOURCES.memory_mib);
     const NEIGHBOURS_THAT_FIT: u64 = 3;
     const HOST_MEMORY_MIB: u64 = APP_MEMORY_MIB * (NEIGHBOURS_THAT_FIT + 1);
 
@@ -220,7 +240,7 @@ mod tests {
         };
         assert_eq!(
             memory_shortfall_for(HOST_MEMORY_MIB, &records, &app, &twice_as_much),
-            Some(APP_MEMORY_MIB * 2)
+            Some(vm_memory_footprint_mib(twice_as_much.memory_mib))
         );
     }
 
@@ -286,6 +306,7 @@ mod tests {
                 &small,
                 &[InstanceResources {
                     cpu_quarters: None,
+                    cpu_weight: None,
                     vcpu_count: 4,
                     memory_mib: 8192
                 }],
