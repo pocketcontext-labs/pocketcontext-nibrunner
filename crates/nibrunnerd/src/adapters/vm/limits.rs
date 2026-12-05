@@ -191,14 +191,22 @@ impl VmLimits {
     }
 
     pub(crate) fn configure(&self, command: &mut tokio::process::Command) {
+        // Always write both cpu.weight and cpu.max so reusing an existing jailer
+        // cgroup directory across a redeploy cannot leave a stale quota or weight behind.
         match self.cpu {
             CpuLimit::QuotaUs(quota_us) => {
                 command
                     .arg("--cgroup")
+                    .arg("cpu.weight=100")
+                    .arg("--cgroup")
                     .arg(format!("cpu.max={quota_us} {CPU_PERIOD_US}"));
             }
             CpuLimit::Weight(weight) => {
-                command.arg("--cgroup").arg(format!("cpu.weight={weight}"));
+                command
+                    .arg("--cgroup")
+                    .arg(format!("cpu.weight={weight}"))
+                    .arg("--cgroup")
+                    .arg(format!("cpu.max=max {CPU_PERIOD_US}"));
             }
         }
         command
@@ -330,6 +338,8 @@ mod tests {
                 "--cgroup",
                 "cpu.weight=300",
                 "--cgroup",
+                "cpu.max=max 100000",
+                "--cgroup",
                 &format!("memory.max={}", 352 * BYTES_PER_MIB),
                 "--cgroup",
                 "memory.swap.max=0"
@@ -392,6 +402,8 @@ mod tests {
             assert_eq!(
                 args,
                 [
+                    "--cgroup",
+                    "cpu.weight=100",
                     "--cgroup",
                     &format!("cpu.max={} 100000", u64::from(cpus) * 100_000),
                     "--cgroup",
