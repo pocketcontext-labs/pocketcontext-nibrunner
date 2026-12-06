@@ -136,6 +136,20 @@ pub fn is_tap_name(name: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
 }
 
+pub fn tap_name_for_guest_ipv4(address: &Ipv4Address) -> Option<String> {
+    let octets = address.addr().octets();
+    if u32::from(octets[0]) != GUEST_NETWORK_FIRST_OCTET || u32::from(octets[1]) != GUEST_NETWORK_SECOND_OCTET
+    {
+        return None;
+    }
+    let index = u32::from(octets[2]) * OCTET_SIZE + u32::from(octets[3]);
+    if index < GUEST_ADDRESS_OFFSET || !(index - GUEST_ADDRESS_OFFSET).is_multiple_of(ADDRESSES_PER_SLOT) {
+        return None;
+    }
+    let slot = (index - GUEST_ADDRESS_OFFSET) / ADDRESSES_PER_SLOT;
+    Some(format!("{TAP_NAME_PREFIX}{slot}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

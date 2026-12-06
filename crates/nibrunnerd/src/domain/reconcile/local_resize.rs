@@ -101,7 +101,9 @@ async fn quiesce(host: &Host, vol: &DesiredVolume, source: &Path, dir: &Path) ->
         Some(lease)
     } else {
         if freeze_needed.try_exists().map_err(ioerr)? {
-            return Err("the source guest must be recovered before resizing".into());
+            check_writers(source).map_err(ioerr)?;
+            std::fs::remove_file(&freeze_needed).map_err(ioerr)?;
+            sync(dir).map_err(ioerr)?;
         }
         None
     };

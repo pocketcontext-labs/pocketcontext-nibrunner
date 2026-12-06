@@ -918,6 +918,16 @@ impl Vmm for VmManager {
         self.host_services.detach(app_id).await;
         self.discard_snapshot(app_id);
         self.processes.stop(app_id).await;
+        let _ = std::fs::remove_file(
+            self.vm_dir
+                .join(app_id.as_str())
+                .join(guest_contract::instance_env::INSTANCE_CONFIG_IMAGE),
+        );
+        let _ = std::fs::remove_file(
+            super::jailer::root(&self.vm_dir.join("jailer"), app_id)
+                .join("assets")
+                .join(guest_contract::instance_env::INSTANCE_CONFIG_IMAGE),
+        );
         Ok(())
     }
 

@@ -148,7 +148,8 @@ impl Jailer {
                 }
                 if input.read_only && metadata.mode() & 0o004 == 0 {
                     std::fs::copy(&input.source, &target)?;
-                    set_mode(&target, 0o444)?;
+                    own(&target, 0, gid)?;
+                    set_mode(&target, 0o440)?;
                     continue;
                 }
                 if !input.read_only {

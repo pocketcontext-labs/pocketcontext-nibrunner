@@ -137,8 +137,10 @@ pub async fn run(config: &HostConfig, binary: &Path, digest: &str) -> Result<Vec
     }
     crate::json_store::make_directory(&directory, 0o700)?;
     let result = inspect(config, binary, digest, &directory, &app, identities).await;
-    clear_group(&group).await?;
-    fs::remove_dir_all(directory)?;
+    let group_cleanup = clear_group(&group).await;
+    let dir_cleanup = fs::remove_dir_all(directory);
+    group_cleanup?;
+    dir_cleanup?;
     result
 }
 

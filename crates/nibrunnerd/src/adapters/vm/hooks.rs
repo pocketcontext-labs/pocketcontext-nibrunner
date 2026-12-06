@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::{header, Method, Request};
 use protocol::{
     AppId, DeploymentId, GuestPort, HookEvent, HookOutcome, Ipv4Address, ReportedHook, SecretString,
@@ -49,10 +49,15 @@ impl LaunchHooks {
             return Ok(None);
         };
         let previous: Option<Self> = read_json(&path).map_err(|e| VmError::Host(e.to_string()))?;
-        let token = previous.map_or_else(
-            || SecretString::parse(uuid::Uuid::new_v4().simple().to_string()).expect("a UUID fits a secret"),
-            |previous| previous.token,
-        );
+        let token = previous
+            .filter(|previous| previous.deployment == *deployment)
+            .map_or_else(
+                || {
+                    SecretString::parse(uuid::Uuid::new_v4().simple().to_string())
+                        .expect("a UUID fits a secret")
+                },
+                |previous| previous.token,
+            );
         let hooks = Self {
             deployment: deployment.clone(),
             port,
@@ -185,7 +190,7 @@ async fn send_over_vsock(
             .await
             .map_err(|_| HookOutcome::Unreachable)?;
         let status = response.status();
-        let _ = response.into_body().collect().await;
+        drop(response);
         Ok::<_, HookOutcome>(if status.is_success() {
             HookOutcome::Ok
         } else {

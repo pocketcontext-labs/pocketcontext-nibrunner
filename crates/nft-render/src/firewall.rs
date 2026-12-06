@@ -223,6 +223,13 @@ fn denied_egress_rules(tap: &str, daddr: &str, cidrs: &[String]) -> Vec<String> 
 fn forward_chain_v4(state: &FirewallState) -> Vec<String> {
     let tap = tap_match();
     let mut rules = vec!["type filter hook forward priority filter; policy accept;".to_string()];
+    rules.extend(state.instances.iter().filter_map(|instance| {
+        let tap_name = crate::slot::tap_name_for_guest_ipv4(&instance.guest_ipv4)?;
+        Some(format!(
+            "iifname \"{tap_name}\" ip saddr != {} {DENY} comment \"spoofed guest source\"",
+            instance.guest_ipv4
+        ))
+    }));
     rules.extend(denied_egress_rules(
         &tap,
         "ip daddr",
@@ -417,6 +424,9 @@ mod tests {
             assert!(joined.contains(cidr));
         }
         let with_instance = render_ruleset(&state(vec![instance()], &[], &[]));
+        assert!(refusals(&with_instance)
+            .iter()
+            .any(|l| l.contains("spoofed guest source") && l.contains("iifname \"nbr0\"")));
         assert!(refusals(&with_instance)
             .iter()
             .any(|l| l.contains("guest to guest")));
@@ -706,5 +716,20 @@ mod tests {
         assert!(app_received_counter_name(&app).starts_with(APP_RECEIVED_COUNTER_PREFIX));
         assert!(app_sent_counter_name(&app).starts_with(APP_SENT_COUNTER_PREFIX));
         assert_ne!(app_received_counter_name(&app), app_sent_counter_name(&app));
+    }
+
+    #[test]
+    fn spoofed_source_guard_is_only_rendered_in_ipv4_table() {
+        let ruleset = render_ruleset(&FirewallState {
+            instances: vec![instance()],
+            ..Default::default()
+        });
+        let (v4_part, v6_part) = ruleset
+            .split_once("table ip6 nibrun {")
+            .expect("both ipv4 and ipv6 tables rendered");
+        assert!(v4_part
+            .contains("iifname \"nbr0\" ip saddr != 10.201.0.2 reject comment \"spoofed guest source\""));
+        assert!(!v6_part.contains("ip saddr"));
+        assert!(!v6_part.contains("spoofed guest source"));
     }
 }

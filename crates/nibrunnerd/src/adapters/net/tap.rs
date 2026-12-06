@@ -190,6 +190,11 @@ mod linux {
         std::fs::write(&path, b"1").map_err(|error| failed("route_localnet", tap_name, error))
     }
 
+    fn enable_rp_filter(tap_name: &str) -> Result<(), NetworkError> {
+        let path = format!("/proc/sys/net/ipv4/conf/{tap_name}/rp_filter");
+        std::fs::write(&path, b"1").map_err(|error| failed("rp_filter", tap_name, error))
+    }
+
     #[async_trait]
     impl HostNetwork for KernelNetwork {
         async fn ensure_tap(&self, tap: &TapInterface) -> Result<(), NetworkError> {
@@ -213,7 +218,8 @@ mod linux {
                 .execute()
                 .await
                 .map_err(|error| failed("bringing the link up", &tap.tap_name, error))?;
-            allow_route_localnet(&tap.tap_name)
+            allow_route_localnet(&tap.tap_name)?;
+            enable_rp_filter(&tap.tap_name)
         }
 
         async fn set_tap_owner(&self, tap_name: &str, uid: u32) -> Result<(), NetworkError> {

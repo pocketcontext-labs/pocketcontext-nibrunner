@@ -61,7 +61,8 @@ pub async fn open(path: &Path) -> Result<SqlitePool, StoreError> {
         // and FULL made every commit wait on a disk the snapshots were saturating.
         .synchronous(SqliteSynchronous::Normal)
         .busy_timeout(BUSY_TIMEOUT)
-        .foreign_keys(true);
+        .foreign_keys(true)
+        .pragma("secure_delete", "ON");
 
     let pool = SqlitePoolOptions::new()
         .max_connections(MAX_CONNECTIONS)
