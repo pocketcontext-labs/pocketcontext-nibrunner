@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.3] - 2026-12-06
+
+### Fixes
+
+- Harden guest isolation (per-TAP IPv4 anti-spoofing, TAP `rp_filter=1`, `0440` jailer config permissions, atomic `0600` layer temp files, `config.squashfs` cleanup on stop, SQLite `secure_delete = ON`), drop unbounded hook response reads, rotate `NIBRUN_HOOK_TOKEN` across deployments, clean up probe directories on error, and recover cleanly from stale resize freeze markers
+
 ## [2026.12.2] - 2026-12-05
 
 ### Features
