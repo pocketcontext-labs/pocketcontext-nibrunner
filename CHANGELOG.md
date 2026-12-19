@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.4] - 2026-12-19
+
+### Features
+
+- **telemetry:** Export per-app tenant cgroup v2 working-set memory telemetry (`instances[].memory`, `versions.tenantMemory`) across sleep/wake cycles and expose per-app Prometheus memory gauges and kill counters
+
 ## [2026.12.3] - 2026-12-06
 
 ### Fixes
