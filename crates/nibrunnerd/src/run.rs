@@ -368,6 +368,7 @@ pub fn host_versions(host: &Host) -> HostVersions {
     versions.defer_until_request = true;
     versions.cpu_quarter_quota = true;
     versions.cpu_weight = true;
+    versions.tenant_memory = true;
     versions.local_volume_resize = crate::domain::reconcile::local_resize::capable(host);
     versions
 }

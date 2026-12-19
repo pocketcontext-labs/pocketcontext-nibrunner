@@ -598,6 +598,8 @@ pub struct AwakeCounter {
 pub struct ReportedInstance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awake_counter: Option<AwakeCounter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<TenantMemoryUsage>,
     pub app_id: AppId,
     pub deployment_id: DeploymentId,
     pub state: InstanceState,

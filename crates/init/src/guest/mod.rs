@@ -45,6 +45,7 @@ pub(crate) fn run() -> ExitCode {
     };
 
     startup::record(guest_contract::startup::StartupMilestone::RootReady);
+    memory::initialize_telemetry(ceiling.limit_bytes);
     let channels = channels::start(&config, &ceiling);
 
     log(&format!(

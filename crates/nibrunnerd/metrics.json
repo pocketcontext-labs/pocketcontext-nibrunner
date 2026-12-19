@@ -53,6 +53,38 @@
     "name": "nibrunner_app_memory_used_bytes"
   },
   {
+    "help": "Tenant cgroup v2 non-reclaimable working-set memory in bytes, when last measured.",
+    "kind": "gauge",
+    "labels": [
+      "app"
+    ],
+    "name": "nibrunner_app_memory_working_set_bytes"
+  },
+  {
+    "help": "Tenant cgroup v2 memory ceiling in bytes.",
+    "kind": "gauge",
+    "labels": [
+      "app"
+    ],
+    "name": "nibrunner_app_memory_limit_bytes"
+  },
+  {
+    "help": "Kernel OOM kills observed for the app's current deployment.",
+    "kind": "counter",
+    "labels": [
+      "app"
+    ],
+    "name": "nibrunner_app_oom_kills_total"
+  },
+  {
+    "help": "Supervisor memory-thrashing kills observed for the app's current deployment.",
+    "kind": "counter",
+    "labels": [
+      "app"
+    ],
+    "name": "nibrunner_app_thrash_kills_total"
+  },
+  {
     "help": "The share of one vCPU a guest was using, when it was last measured.",
     "kind": "gauge",
     "labels": [

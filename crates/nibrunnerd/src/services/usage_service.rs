@@ -49,7 +49,7 @@ impl UsageService for HostUsage {
             &snapshot.records,
             &snapshot.compute_usage,
             &snapshot.compute_ticks,
-            at,
+            at.clone(),
         );
         self.host
             .state
@@ -58,6 +58,16 @@ impl UsageService for HostUsage {
                 // activity pass accumulates into the same meters from a task of its own, and what
                 // a guest spent is the distance from the last reading to this one.
                 let metered = cpu_metered_after(&snapshot.meters, &snapshot.compute_ticks, &taken);
+                for (app_id, reading) in &taken {
+                    let Some(tenant_memory) = reading.compute.and_then(|c| c.tenant_memory) else {
+                        continue;
+                    };
+                    if let Some(record) = snapshot.records.get_mut(app_id) {
+                        if !record.is_idle() {
+                            record.memory_meter.observe_cgroup(tenant_memory, at.clone());
+                        }
+                    }
+                }
                 snapshot.meters = metered;
                 snapshot.volume_usage = volumes;
                 snapshot.compute_usage = compute.usage;
@@ -79,6 +89,7 @@ mod tests {
             memory_used_bytes: 1024,
             cpu_total_ticks: total,
             cpu_busy_ticks: busy,
+            tenant_memory: None,
         }
     }
     fn measuring(reading: GuestReading) -> Arc<MockGuestMeasurements> {

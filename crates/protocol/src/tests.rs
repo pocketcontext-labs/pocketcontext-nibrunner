@@ -572,6 +572,7 @@ fn identifiers_timestamps_and_addresses_are_checked() {
 fn a_report_keeps_unknown_compute_null_and_omits_unknown_optional_details() {
     let instance = ReportedInstance {
         awake_counter: None,
+        memory: None,
         compute: None,
         app_id: AppId::parse("app-1").unwrap(),
         deployment_id: DeploymentId::parse("dep-1").unwrap(),
@@ -994,6 +995,7 @@ mod schema {
                 defer_until_request: true,
                 cpu_quarter_quota: false,
                 cpu_weight: false,
+                tenant_memory: false,
                 agent: "0.1.0".into(),
                 guest_image: "2026.8.3-1".into(),
                 zerofs: "0.5.0".into(),
@@ -1012,6 +1014,7 @@ mod schema {
             }],
             instances: vec![ReportedInstance {
                 awake_counter: None,
+                memory: None,
                 compute: None,
                 app_id: AppId::parse("app-1").unwrap(),
                 deployment_id: DeploymentId::parse("dep-1").unwrap(),

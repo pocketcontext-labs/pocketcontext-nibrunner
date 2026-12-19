@@ -173,8 +173,10 @@ impl HostState {
         if let Some(previous) = snapshot.records.get(&record.app_id) {
             if previous.deployment_id == record.deployment_id {
                 record.awake_meter.clone_from(&previous.awake_meter);
+                record.memory_meter.clone_from(&previous.memory_meter);
             } else {
                 record.awake_meter = Default::default();
+                record.memory_meter = Default::default();
             }
             if previous.deployment_id == record.deployment_id && previous.last_hook.is_some() {
                 record.last_hook.clone_from(&previous.last_hook);

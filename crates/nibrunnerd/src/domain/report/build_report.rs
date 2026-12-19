@@ -8,6 +8,7 @@ use crate::domain::report::InstanceRecord;
 pub fn to_reported_instance(record: &InstanceRecord) -> ReportedInstance {
     ReportedInstance {
         awake_counter: Some(record.awake_meter.reported()),
+        memory: record.memory_meter.reported(),
         compute: None,
         app_id: record.app_id.clone(),
         deployment_id: record.deployment_id.clone(),
@@ -88,6 +89,7 @@ mod tests {
                 defer_until_request: true,
                 cpu_quarter_quota: false,
                 cpu_weight: false,
+                tenant_memory: false,
                 agent: "sha".into(),
                 guest_image: "6.1".into(),
                 zerofs: "none".into(),

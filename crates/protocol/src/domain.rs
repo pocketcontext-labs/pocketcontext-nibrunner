@@ -766,6 +766,9 @@ pub struct HostVersions {
     /// This host can apply a proportional cgroup v2 CPU weight without a per-VM CPU quota cap.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cpu_weight: bool,
+    /// This host reports per-deployment tenant cgroup v2 memory telemetry on each instance.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tenant_memory: bool,
     pub agent: String,
     pub guest_image: String,
     pub zerofs: String,
@@ -799,6 +802,21 @@ pub struct ComputeUsage {
     pub memory_used_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_share: Option<f64>,
+    pub measured_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct TenantMemoryUsage {
+    pub working_set_bytes: u64,
+    pub window_peak_bytes: u64,
+    pub deployment_peak_bytes: u64,
+    pub limit_bytes: u64,
+    pub oom_kills: u64,
+    pub thrash_kills: u64,
+    pub major_faults: u64,
+    pub active_sample_seconds: u64,
     pub measured_at: Timestamp,
 }
 

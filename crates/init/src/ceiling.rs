@@ -12,6 +12,8 @@
 
 use std::time::{Duration, Instant};
 
+use guest_contract::filesystem::MeasuredTenantMemory;
+
 /// What the kernel, this runtime and the page cache the kernel itself needs keep out of the
 /// tenant's reach. The kernel image and its reserved memory are already outside `MemTotal`.
 const HEADROOM_BYTES: u64 = 32 * 1024 * 1024;
@@ -46,8 +48,92 @@ pub(crate) fn ceiling_for(guest_total_bytes: u64) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Reading {
     pub current_bytes: u64,
+    pub inactive_file_bytes: u64,
     pub major_faults: u64,
     pub oom_kills: u64,
+}
+
+impl Reading {
+    pub(crate) fn working_set_bytes(self) -> u64 {
+        self.current_bytes.saturating_sub(self.inactive_file_bytes)
+    }
+}
+
+/// Two minutes of 1-second samples: twice the host's 60-second sweep so short spikes are seen
+/// without destructive read-and-reset over vsock.
+const WINDOW_SAMPLES: usize = 120;
+
+#[derive(Debug)]
+pub(crate) struct MemoryTracker {
+    limit_bytes: u64,
+    window_working_set: [u64; WINDOW_SAMPLES],
+    window_len: usize,
+    window_pos: usize,
+    current_bytes: u64,
+    working_set_bytes: u64,
+    peak_bytes: u64,
+    oom_kills: u64,
+    thrash_kills: u64,
+    major_faults: u64,
+    active_sample_seconds: u64,
+}
+
+impl MemoryTracker {
+    pub(crate) fn new(limit_bytes: u64) -> Self {
+        Self {
+            limit_bytes,
+            window_working_set: [0; WINDOW_SAMPLES],
+            window_len: 0,
+            window_pos: 0,
+            current_bytes: 0,
+            working_set_bytes: 0,
+            peak_bytes: 0,
+            oom_kills: 0,
+            thrash_kills: 0,
+            major_faults: 0,
+            active_sample_seconds: 0,
+        }
+    }
+
+    pub(crate) fn observe(&mut self, reading: Reading, count_active_second: bool) {
+        let working_set = reading.working_set_bytes();
+        self.current_bytes = reading.current_bytes;
+        self.working_set_bytes = working_set;
+        self.peak_bytes = self.peak_bytes.max(working_set);
+        self.oom_kills = self.oom_kills.max(reading.oom_kills);
+        self.major_faults = self.major_faults.max(reading.major_faults);
+        self.window_working_set[self.window_pos] = working_set;
+        self.window_pos = (self.window_pos + 1) % WINDOW_SAMPLES;
+        if self.window_len < WINDOW_SAMPLES {
+            self.window_len += 1;
+        }
+        if count_active_second {
+            self.active_sample_seconds = self.active_sample_seconds.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn record_thrash_kill(&mut self) {
+        self.thrash_kills = self.thrash_kills.saturating_add(1);
+    }
+
+    pub(crate) fn snapshot(&self) -> MeasuredTenantMemory {
+        let window_peak = self.window_working_set[..self.window_len]
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0);
+        MeasuredTenantMemory {
+            current_bytes: self.current_bytes,
+            working_set_bytes: self.working_set_bytes,
+            window_working_set_peak_bytes: window_peak,
+            peak_bytes: self.peak_bytes,
+            limit_bytes: self.limit_bytes,
+            oom_kills: self.oom_kills,
+            thrash_kills: self.thrash_kills,
+            major_faults: self.major_faults,
+            active_sample_seconds: self.active_sample_seconds,
+        }
+    }
 }
 
 /// A `name value` line out of a cgroup stat file, by name and whole.
@@ -139,6 +225,7 @@ mod tests {
     fn reading(current_mib: u64, faults: u64) -> Reading {
         Reading {
             current_bytes: current_mib * MIB,
+            inactive_file_bytes: 0,
             major_faults: faults,
             oom_kills: 0,
         }
@@ -239,5 +326,56 @@ mod tests {
         };
         assert!(Watch::kernel_killed_between(&before, &after));
         assert!(!Watch::kernel_killed_between(&after, &after));
+    }
+
+    #[test]
+    fn working_set_excludes_reclaimable_inactive_file_cache_and_decays_after_the_window() {
+        let mut tracker = MemoryTracker::new(213 * MIB);
+        tracker.observe(
+            Reading {
+                current_bytes: 190 * MIB,
+                inactive_file_bytes: 120 * MIB,
+                major_faults: 10,
+                oom_kills: 0,
+            },
+            true,
+        );
+        let first = tracker.snapshot();
+        assert_eq!(first.working_set_bytes, 70 * MIB);
+        assert_eq!(first.window_working_set_peak_bytes, 70 * MIB);
+        assert_eq!(first.peak_bytes, 70 * MIB);
+        assert_eq!(first.active_sample_seconds, 1);
+
+        tracker.observe(
+            Reading {
+                current_bytes: 160 * MIB,
+                inactive_file_bytes: 10 * MIB,
+                major_faults: 25,
+                oom_kills: 1,
+            },
+            true,
+        );
+        tracker.record_thrash_kill();
+        let spiked = tracker.snapshot();
+        assert_eq!(spiked.window_working_set_peak_bytes, 150 * MIB);
+        assert_eq!(spiked.peak_bytes, 150 * MIB);
+        assert_eq!(spiked.oom_kills, 1);
+        assert_eq!(spiked.thrash_kills, 1);
+
+        for _ in 0..WINDOW_SAMPLES {
+            tracker.observe(
+                Reading {
+                    current_bytes: 40 * MIB,
+                    inactive_file_bytes: 0,
+                    major_faults: 25,
+                    oom_kills: 1,
+                },
+                true,
+            );
+        }
+        let calmed = tracker.snapshot();
+        assert_eq!(calmed.window_working_set_peak_bytes, 40 * MIB);
+        assert_eq!(calmed.peak_bytes, 150 * MIB);
+        assert_eq!(calmed.active_sample_seconds, WINDOW_SAMPLES as u64 + 2);
     }
 }

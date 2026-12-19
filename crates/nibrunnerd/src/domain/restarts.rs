@@ -29,6 +29,11 @@ impl RestartRecorder {
                     at: event.observed_at.clone(),
                     restart: restart.clone(),
                 });
+                record.memory_meter.observe_restart(
+                    restart.reason.as_str(),
+                    event.observed_at.clone(),
+                    record.resources.memory_mib,
+                );
                 counted = Some(record.restart_count);
             })
             .await;

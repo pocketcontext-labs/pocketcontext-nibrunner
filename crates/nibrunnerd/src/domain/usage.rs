@@ -104,6 +104,7 @@ mod tests {
             memory_used_bytes: 1024,
             cpu_total_ticks: total,
             cpu_busy_ticks: busy,
+            tenant_memory: None,
         }
     }
 

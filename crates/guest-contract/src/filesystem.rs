@@ -253,24 +253,58 @@ pub fn decode_usage(body: &[u8]) -> Result<MeasuredBytes, MalformedGuestReply> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeasuredTenantMemory {
+    pub current_bytes: u64,
+    pub working_set_bytes: u64,
+    pub window_working_set_peak_bytes: u64,
+    pub peak_bytes: u64,
+    pub limit_bytes: u64,
+    pub oom_kills: u64,
+    pub thrash_kills: u64,
+    pub major_faults: u64,
+    pub active_sample_seconds: u64,
+}
+
+const COMPUTE_BASE_BYTES: usize = UINT64_BYTES * 4;
+const TENANT_MEMORY_FIELDS: usize = 9;
+const COMPUTE_WITH_TENANT_MEMORY_BYTES: usize = COMPUTE_BASE_BYTES + UINT64_BYTES * TENANT_MEMORY_FIELDS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MeasuredCompute {
     pub memory_total_bytes: u64,
     pub memory_used_bytes: u64,
     pub cpu_total_ticks: u64,
     pub cpu_busy_ticks: u64,
+    pub tenant_memory: Option<MeasuredTenantMemory>,
 }
 
 pub fn decode_compute(body: &[u8]) -> Result<MeasuredCompute, MalformedGuestReply> {
-    if body.len() < 32 {
+    if body.len() < COMPUTE_BASE_BYTES {
         return Err(MalformedGuestReply {
             reason: "the compute reading is the wrong length",
         });
     }
+    let tenant_memory = if body.len() >= COMPUTE_WITH_TENANT_MEMORY_BYTES {
+        Some(MeasuredTenantMemory {
+            current_bytes: u64_at(body, 32),
+            working_set_bytes: u64_at(body, 40),
+            window_working_set_peak_bytes: u64_at(body, 48),
+            peak_bytes: u64_at(body, 56),
+            limit_bytes: u64_at(body, 64),
+            oom_kills: u64_at(body, 72),
+            thrash_kills: u64_at(body, 80),
+            major_faults: u64_at(body, 88),
+            active_sample_seconds: u64_at(body, 96),
+        })
+    } else {
+        None
+    };
     Ok(MeasuredCompute {
         memory_total_bytes: u64_at(body, 0),
         memory_used_bytes: u64_at(body, 8),
         cpu_total_ticks: u64_at(body, 16),
         cpu_busy_ticks: u64_at(body, 24),
+        tenant_memory,
     })
 }
 
@@ -420,7 +454,8 @@ mod tests {
                 memory_total_bytes: 1_031_012_352,
                 memory_used_bytes: 412_401_664,
                 cpu_total_ticks: 100_000,
-                cpu_busy_ticks: 18_000
+                cpu_busy_ticks: 18_000,
+                tenant_memory: None,
             }
         );
         assert!(decode_compute(&compute[..31]).is_err());
@@ -646,11 +681,27 @@ pub fn encode_usage(measured: &MeasuredBytes) -> Vec<u8> {
 }
 
 pub fn encode_compute(measured: &MeasuredCompute) -> Vec<u8> {
-    let mut body = Vec::with_capacity(UINT64_BYTES * 4);
+    let capacity = if measured.tenant_memory.is_some() {
+        COMPUTE_WITH_TENANT_MEMORY_BYTES
+    } else {
+        COMPUTE_BASE_BYTES
+    };
+    let mut body = Vec::with_capacity(capacity);
     body.extend_from_slice(&measured.memory_total_bytes.to_be_bytes());
     body.extend_from_slice(&measured.memory_used_bytes.to_be_bytes());
     body.extend_from_slice(&measured.cpu_total_ticks.to_be_bytes());
     body.extend_from_slice(&measured.cpu_busy_ticks.to_be_bytes());
+    if let Some(memory) = measured.tenant_memory {
+        body.extend_from_slice(&memory.current_bytes.to_be_bytes());
+        body.extend_from_slice(&memory.working_set_bytes.to_be_bytes());
+        body.extend_from_slice(&memory.window_working_set_peak_bytes.to_be_bytes());
+        body.extend_from_slice(&memory.peak_bytes.to_be_bytes());
+        body.extend_from_slice(&memory.limit_bytes.to_be_bytes());
+        body.extend_from_slice(&memory.oom_kills.to_be_bytes());
+        body.extend_from_slice(&memory.thrash_kills.to_be_bytes());
+        body.extend_from_slice(&memory.major_faults.to_be_bytes());
+        body.extend_from_slice(&memory.active_sample_seconds.to_be_bytes());
+    }
     encode_reply(STATUS_OK, &body)
 }
 
@@ -893,9 +944,31 @@ mod both_ends {
             memory_used_bytes: 1024,
             cpu_total_ticks: 90_000,
             cpu_busy_ticks: 1_200,
+            tenant_memory: Some(MeasuredTenantMemory {
+                current_bytes: 120 * 1024 * 1024,
+                working_set_bytes: 90 * 1024 * 1024,
+                window_working_set_peak_bytes: 110 * 1024 * 1024,
+                peak_bytes: 150 * 1024 * 1024,
+                limit_bytes: 213 * 1024 * 1024,
+                oom_kills: 1,
+                thrash_kills: 2,
+                major_faults: 3_456,
+                active_sample_seconds: 120,
+            }),
         };
         let frame = encode_compute(&compute);
         assert_eq!(decode_compute(&frame[FRAME_HEADER_BYTES..]).unwrap(), compute);
+        let legacy_frame = encode_compute(&MeasuredCompute {
+            tenant_memory: None,
+            ..compute
+        });
+        assert_eq!(
+            decode_compute(&legacy_frame[FRAME_HEADER_BYTES..]).unwrap(),
+            MeasuredCompute {
+                tenant_memory: None,
+                ..compute
+            }
+        );
     }
 
     #[test]

@@ -72,14 +72,37 @@ pub async fn build(host: &Host, versions: HostVersions) -> HostReportedState {
 /// a change worth waking a watcher for. Everything else counts, so a field added to the report
 /// is compared without being remembered here. What this excuses is carried by the heartbeat the
 /// reporter writes on anyway, which is why free space can be up to that far behind.
+fn stable_memory(memory: &Option<protocol::TenantMemoryUsage>) -> Option<(u64, u64, u64)> {
+    memory
+        .as_ref()
+        .map(|m| (m.limit_bytes, m.oom_kills, m.thrash_kills))
+}
+
 pub fn says_the_same(held: &HostReportedState, built: &HostReportedState) -> bool {
-    *held
-        == HostReportedState {
+    let normalize = |report: &HostReportedState| {
+        let mut normalized = HostReportedState {
             reported_at: held.reported_at.clone(),
             capacity: held.capacity,
             allocatable: held.allocatable,
-            ..built.clone()
+            ..report.clone()
+        };
+        for instance in &mut normalized.instances {
+            instance.memory =
+                stable_memory(&instance.memory).map(|(limit, oom, thrash)| protocol::TenantMemoryUsage {
+                    working_set_bytes: 0,
+                    window_peak_bytes: 0,
+                    deployment_peak_bytes: 0,
+                    limit_bytes: limit,
+                    oom_kills: oom,
+                    thrash_kills: thrash,
+                    major_faults: 0,
+                    active_sample_seconds: 0,
+                    measured_at: held.reported_at.clone(),
+                });
         }
+        normalized
+    };
+    normalize(held) == normalize(built)
 }
 
 pub fn write(path: &Path, report: &HostReportedState) -> bool {

@@ -11,7 +11,7 @@ use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use nix::unistd::{ForkResult, Gid, Pid, Uid};
 use protocol::{TenantExit, TenantRestart};
 
-use crate::ceiling::{self, Verdict, Watch};
+use crate::ceiling::{self, MemoryTracker, Verdict, Watch};
 use crate::guest::log;
 use crate::guest::logs::Forwarder;
 use crate::guest::memory::{self, Ceiling};
@@ -54,6 +54,7 @@ fn signals_as_fd() -> Option<SignalFd> {
 pub(crate) fn supervise(config: &InstanceConfig, ceiling: &Ceiling) -> Ended {
     let mut budget = Budget::default();
     let mut forwarder = Forwarder::new();
+    let mut tracker = MemoryTracker::new(ceiling.limit_bytes);
     let signals = signals_as_fd();
     loop {
         let started = Instant::now();
@@ -65,6 +66,7 @@ pub(crate) fn supervise(config: &InstanceConfig, ceiling: &Ceiling) -> Ended {
             tenant,
             output,
             &mut forwarder,
+            &mut tracker,
             signals.as_ref(),
             ceiling.limit_bytes,
         ) {
@@ -108,6 +110,7 @@ fn watch(
     tenant: Pid,
     mut output: TenantOutput,
     forwarder: &mut Forwarder,
+    tracker: &mut MemoryTracker,
     signals: Option<&SignalFd>,
     limit_bytes: u64,
 ) -> Watched {
@@ -131,16 +134,19 @@ fn watch(
             Arrived::ChildDied | Arrived::Nothing => {
                 if let Some(exit) = reap_until(tenant) {
                     output.forward(forwarder);
-                    let because = killed_for.take().unwrap_or_else(|| {
-                        match (at_start, memory::read()) {
-                            (Some(before), Some(after)) if Watch::kernel_killed_between(&before, &after) => {
-                                format!(
-                                    ": the kernel killed it for running out of memory at its ceiling of {} MiB",
-                                    ceiling::mib(limit_bytes)
-                                )
-                            }
-                            _ => String::new(),
+                    let at_exit = memory::read();
+                    if let Some(reading) = at_exit {
+                        tracker.observe(reading, false);
+                        memory::publish_telemetry(&tracker.snapshot());
+                    }
+                    let because = killed_for.take().unwrap_or_else(|| match (at_start, at_exit) {
+                        (Some(before), Some(after)) if Watch::kernel_killed_between(&before, &after) => {
+                            format!(
+                                ": the kernel killed it for running out of memory at its ceiling of {} MiB",
+                                ceiling::mib(limit_bytes)
+                            )
                         }
+                        _ => String::new(),
                     });
                     return Watched::Exited { exit, because };
                 }
@@ -153,7 +159,9 @@ fn watch(
         let Some(reading) = memory::read() else {
             continue;
         };
+        tracker.observe(reading, true);
         if let Verdict::Thrashing { faults_per_second } = memory.observe(reading, sampled) {
+            tracker.record_thrash_kill();
             let because = format!(
                 ": killed at its memory ceiling, {} of {} MiB and reading its own code back in at {faults_per_second} faults a second",
                 ceiling::mib(reading.current_bytes),
@@ -165,6 +173,7 @@ fn watch(
                 Err(error) => log(&format!("the tenant could not be killed: {error}")),
             }
         }
+        memory::publish_telemetry(&tracker.snapshot());
     }
 }
 
@@ -458,12 +467,14 @@ pub(super) mod tests {
     fn watched(tenant: Tenant, sink: &Path) -> (Watched, Duration) {
         block_signals();
         let mut forwarder = forwarder_into(sink);
+        let mut tracker = MemoryTracker::new(1 << 30);
         let signals = signals_as_fd();
         let started = Instant::now();
         let ended = watch(
             tenant.pid,
             tenant.output,
             &mut forwarder,
+            &mut tracker,
             signals.as_ref(),
             1 << 30,
         );
@@ -562,11 +573,13 @@ pub(super) mod tests {
         });
         block_signals();
         let mut forwarder = forwarder_into(&sink);
+        let mut tracker = MemoryTracker::new(1 << 30);
         let signals = signals_as_fd();
         let Watched::Exited { exit, because } = watch(
             tenant.pid,
             tenant.output,
             &mut forwarder,
+            &mut tracker,
             signals.as_ref(),
             1 << 30,
         ) else {
@@ -663,7 +676,15 @@ pub(super) mod tests {
                 landed
             })
         };
-        let ended = watch(pid, tenant.output, &mut forwarder, signals.as_ref(), 1 << 30);
+        let mut tracker = MemoryTracker::new(1 << 30);
+        let ended = watch(
+            pid,
+            tenant.output,
+            &mut forwarder,
+            &mut tracker,
+            signals.as_ref(),
+            1 << 30,
+        );
         let landed = landed.join().unwrap();
         let _ = nix::sys::signal::kill(pid, Signal::SIGKILL);
         let _ = waitpid(pid, None);

@@ -339,6 +339,34 @@ static APP_MEMORY_USED_BYTES: Metric = Metric {
     labels: &["app"],
 };
 
+static APP_MEMORY_WORKING_SET_BYTES: Metric = Metric {
+    name: "nibrunner_app_memory_working_set_bytes",
+    help: "Tenant cgroup v2 non-reclaimable working-set memory in bytes, when last measured.",
+    kind: Kind::Gauge,
+    labels: &["app"],
+};
+
+static APP_MEMORY_LIMIT_BYTES: Metric = Metric {
+    name: "nibrunner_app_memory_limit_bytes",
+    help: "Tenant cgroup v2 memory ceiling in bytes.",
+    kind: Kind::Gauge,
+    labels: &["app"],
+};
+
+static APP_OOM_KILLS_TOTAL: Metric = Metric {
+    name: "nibrunner_app_oom_kills_total",
+    help: "Kernel OOM kills observed for the app's current deployment.",
+    kind: Kind::Counter,
+    labels: &["app"],
+};
+
+static APP_THRASH_KILLS_TOTAL: Metric = Metric {
+    name: "nibrunner_app_thrash_kills_total",
+    help: "Supervisor memory-thrashing kills observed for the app's current deployment.",
+    kind: Kind::Counter,
+    labels: &["app"],
+};
+
 static APP_CPU_SHARE: Metric = Metric {
     name: "nibrunner_app_cpu_share",
     help: "The share of one vCPU a guest was using, when it was last measured.",
@@ -382,6 +410,10 @@ pub(super) static DECLARED: &[&Metric] = &[
     &APP_STATE,
     &APP_RESTARTS_TOTAL,
     &APP_MEMORY_USED_BYTES,
+    &APP_MEMORY_WORKING_SET_BYTES,
+    &APP_MEMORY_LIMIT_BYTES,
+    &APP_OOM_KILLS_TOTAL,
+    &APP_THRASH_KILLS_TOTAL,
     &APP_CPU_SHARE,
     &APP_TIME_SECONDS_TOTAL,
     &APP_CPU_SECONDS_TOTAL,
@@ -504,6 +536,52 @@ pub fn render(metrics: &HostMetrics, scrape: &Scrape<'_>) -> String {
         }
     }
 
+    page.declare(&APP_MEMORY_WORKING_SET_BYTES);
+    for instance in &report.instances {
+        if let Some(memory) = &instance.memory {
+            page.value(
+                &APP_MEMORY_WORKING_SET_BYTES,
+                &[("app", instance.app_id.as_str())],
+                memory.working_set_bytes,
+            );
+        }
+    }
+
+    page.declare(&APP_MEMORY_LIMIT_BYTES);
+    for instance in &report.instances {
+        if let Some(memory) = &instance.memory {
+            if memory.limit_bytes > 0 {
+                page.value(
+                    &APP_MEMORY_LIMIT_BYTES,
+                    &[("app", instance.app_id.as_str())],
+                    memory.limit_bytes,
+                );
+            }
+        }
+    }
+
+    page.declare(&APP_OOM_KILLS_TOTAL);
+    for instance in &report.instances {
+        if let Some(memory) = &instance.memory {
+            page.value(
+                &APP_OOM_KILLS_TOTAL,
+                &[("app", instance.app_id.as_str())],
+                memory.oom_kills,
+            );
+        }
+    }
+
+    page.declare(&APP_THRASH_KILLS_TOTAL);
+    for instance in &report.instances {
+        if let Some(memory) = &instance.memory {
+            page.value(
+                &APP_THRASH_KILLS_TOTAL,
+                &[("app", instance.app_id.as_str())],
+                memory.thrash_kills,
+            );
+        }
+    }
+
     page.declare(&APP_CPU_SHARE);
     for instance in &report.instances {
         if let Some(share) = snapshot
@@ -609,6 +687,7 @@ pub(crate) mod tests {
                 defer_until_request: true,
                 cpu_quarter_quota: false,
                 cpu_weight: false,
+                tenant_memory: false,
                 agent: "0.1.0".into(),
                 guest_image: "test".into(),
                 zerofs: "none".into(),
@@ -679,7 +758,19 @@ pub(crate) mod tests {
         metrics.resources.layer_cached();
 
         let mut report = report();
-        report.instances = vec![reported_instance(|_| {})];
+        report.instances = vec![reported_instance(|instance| {
+            instance.memory = Some(protocol::TenantMemoryUsage {
+                working_set_bytes: 32 * 1024 * 1024,
+                window_peak_bytes: 48 * 1024 * 1024,
+                deployment_peak_bytes: 64 * 1024 * 1024,
+                limit_bytes: 213 * 1024 * 1024,
+                oom_kills: 0,
+                thrash_kills: 0,
+                major_faults: 12,
+                active_sample_seconds: 60,
+                measured_at: Timestamp::from_epoch_ms(0),
+            });
+        })];
         report.volumes = vec![reported_volume(|_| {})];
         report.checkpoints = vec![protocol::ReportedCheckpoint {
             checkpoint_id: checkpoint_id(),

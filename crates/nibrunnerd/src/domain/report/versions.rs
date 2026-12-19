@@ -25,6 +25,7 @@ pub fn compiled_versions(firecracker: &str, guest_image: &str) -> HostVersions {
         defer_until_request: true,
         cpu_quarter_quota: true,
         cpu_weight: true,
+        tenant_memory: true,
         agent: env!("CARGO_PKG_VERSION").to_string(),
         guest_image: guest_image.to_string(),
         zerofs: "none".to_string(),

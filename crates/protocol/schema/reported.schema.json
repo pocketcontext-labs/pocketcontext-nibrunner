@@ -347,6 +347,10 @@
         "localVolumeResize": {
           "type": "boolean"
         },
+        "tenantMemory": {
+          "description": "This host reports per-deployment tenant cgroup v2 memory telemetry on each instance.",
+          "type": "boolean"
+        },
         "zerofs": {
           "type": "string"
         }
@@ -659,6 +663,16 @@
             "$ref": "#/$defs/Sha256Digest"
           }
         },
+        "memory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TenantMemoryUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "message": {
           "anyOf": [
             {
@@ -871,6 +885,65 @@
             "signal"
           ]
         }
+      ]
+    },
+    "TenantMemoryUsage": {
+      "type": "object",
+      "properties": {
+        "activeSampleSeconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "deploymentPeakBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "limitBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "majorFaults": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "measuredAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "oomKills": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "thrashKills": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "windowPeakBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "workingSetBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "workingSetBytes",
+        "windowPeakBytes",
+        "deploymentPeakBytes",
+        "limitBytes",
+        "oomKills",
+        "thrashKills",
+        "majorFaults",
+        "activeSampleSeconds",
+        "measuredAt"
       ]
     },
     "TenantValue": {

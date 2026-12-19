@@ -251,6 +251,7 @@ fn compute() -> Vec<u8> {
         memory_used_bytes: total_kb.saturating_sub(available_kb) * 1024,
         cpu_total_ticks: total_ticks,
         cpu_busy_ticks: total_ticks.saturating_sub(idle_ticks),
+        tenant_memory: crate::guest::memory::telemetry_snapshot(),
     })
 }
 
