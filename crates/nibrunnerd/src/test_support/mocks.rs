@@ -397,6 +397,83 @@ impl Vmm for HeldSleeps {
     }
 }
 
+/// The spy's VMM with every stop held at a gate until the test lets it through, so a test can
+/// observe firewall rules and route state before the old microVM stops.
+pub struct HeldStops {
+    vms: Arc<MockVmm>,
+    gate: Gate,
+}
+
+impl HeldStops {
+    pub fn let_through(&self, stops: usize) {
+        self.gate.let_through(stops);
+    }
+
+    pub async fn held_up(&self, stops: usize) {
+        self.gate.held_up(stops).await;
+    }
+}
+
+pub fn vmm_holding_stops() -> (Arc<HeldStops>, VmmSpy) {
+    let (vms, spy) = vmm();
+    let held = HeldStops {
+        vms,
+        gate: Gate::closed(),
+    };
+    (Arc::new(held), spy)
+}
+
+#[async_trait::async_trait]
+impl Vmm for HeldStops {
+    async fn boot(&self, request: crate::ports::BootRequest) -> Result<(), VmError> {
+        self.vms.boot(request).await
+    }
+
+    async fn sleep(&self, request: crate::ports::SuspendRequest) -> Result<(), VmError> {
+        self.vms.sleep(request).await
+    }
+
+    async fn wake(&self, request: crate::ports::SuspendRequest) -> Result<(), VmError> {
+        self.vms.wake(request).await
+    }
+
+    async fn stop(&self, app_id: &AppId) -> Result<(), VmError> {
+        self.gate.through(self.vms.stop(app_id)).await
+    }
+
+    async fn discard(&self, app_id: &AppId) -> Result<(), VmError> {
+        self.vms.discard(app_id).await
+    }
+
+    async fn delete_tap(&self, tap_name: &str) -> Result<(), VmError> {
+        self.vms.delete_tap(tap_name).await
+    }
+
+    async fn tap_names(&self) -> Vec<String> {
+        self.vms.tap_names().await
+    }
+
+    async fn statuses(&self, app_ids: &[AppId]) -> BTreeMap<AppId, VmStatus> {
+        self.vms.statuses(app_ids).await
+    }
+
+    async fn adopted_app_ids(&self) -> Vec<AppId> {
+        self.vms.adopted_app_ids().await
+    }
+
+    async fn readopt(&self, app_id: &AppId) -> Result<(), VmError> {
+        self.vms.readopt(app_id).await
+    }
+
+    async fn guest_verdict(&self, app_id: &AppId) -> Option<String> {
+        self.vms.guest_verdict(app_id).await
+    }
+
+    fn working_dir(&self, app_id: &AppId) -> PathBuf {
+        self.vms.working_dir(app_id)
+    }
+}
+
 /// The given backend with every provision held at the gate until the test lets it through.
 pub struct HeldProvisions {
     volumes: MockVolumeBackend,

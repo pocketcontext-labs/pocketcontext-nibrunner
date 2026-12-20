@@ -113,7 +113,7 @@ impl AppWaker {
 
     async fn boot(&self, app_id: &AppId) -> Outcome {
         let started = Instant::now();
-        let transition = self.host.state.transition(app_id).await;
+        let mut transition = self.host.state.transition(app_id).await;
         if self
             .host
             .customer_volumes
@@ -166,9 +166,18 @@ impl AppWaker {
                 reason: "the isolation ruleset is not applied".into(),
             });
         }
-        if wanted.desired_state == DesiredInstanceState::Running {
+        if wanted.desired_state == DesiredInstanceState::Running
+            || (self.host.state.is_replacing(app_id) && !wanted.defer_until_request)
+        {
             drop(transition);
             return self.hold(app_id, &wanted).await;
+        }
+        if wanted.defer_until_request && self.host.state.is_replacing(app_id) {
+            // Wait until the pass stops the superseded deployment before booting the deferred
+            // replacement so `resume_instance` cannot mistake the old microVM for the new one.
+            drop(transition);
+            self.wait_for_superseded_stop(app_id, &wanted).await?;
+            transition = self.host.state.transition(app_id).await;
         }
         if let Some(refusal) = self.refusal_for_room(app_id, &wanted.config.resources).await {
             if let WakeRefusal::NoRoom { shortfall_mib } = &refusal {
@@ -262,10 +271,9 @@ impl AppWaker {
         let grace = Duration::from_millis(wanted.config.health_check.probe().grace_period_ms);
         loop {
             let record = self.host.state.record(app_id).await;
-            if let Some(failed) = record
-                .as_ref()
-                .filter(|record| record.state == InstanceState::Failed)
-            {
+            if let Some(failed) = record.as_ref().filter(|record| {
+                record.deployment_id == wanted.deployment_id && record.state == InstanceState::Failed
+            }) {
                 let reason = failed.message.as_ref().map_or_else(
                     || "the microVM would not start".to_string(),
                     |message| message.as_str().to_string(),
@@ -275,9 +283,11 @@ impl AppWaker {
                     reason,
                 });
             }
-            let booted = record
-                .as_ref()
-                .filter(|record| record.started_at.is_some() && !record.stop_requested);
+            let booted = record.as_ref().filter(|record| {
+                record.deployment_id == wanted.deployment_id
+                    && record.started_at.is_some()
+                    && !record.stop_requested
+            });
             match booted {
                 Some(record) => {
                     let answered = match record.guest_ipv4.as_ref() {
@@ -315,6 +325,30 @@ impl AppWaker {
             }
             tokio::time::sleep(PROBE_INTERVAL).await;
         }
+    }
+
+    async fn wait_for_superseded_stop(&self, app_id: &AppId, wanted: &DesiredInstance) -> Outcome {
+        let arrived = Instant::now();
+        let grace = Duration::from_millis(wanted.config.health_check.probe().grace_period_ms);
+        while self.host.state.is_replacing(app_id) {
+            if self
+                .host
+                .state
+                .record(app_id)
+                .await
+                .is_some_and(|record| record.deployment_id == wanted.deployment_id)
+            {
+                return Ok(());
+            }
+            if arrived.elapsed() >= grace {
+                return Err(WakeRefusal::Failed {
+                    kind: WakeFailure::WouldNotStart,
+                    reason: "no microVM came up for it in time".into(),
+                });
+            }
+            tokio::time::sleep(PROBE_INTERVAL).await;
+        }
+        Ok(())
     }
 }
 
@@ -1362,6 +1396,156 @@ mod tests {
                 kind: WakeFailure::NotOnRequest,
                 reason: "it is stopped".into()
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_to_an_on_request_app_being_replaced_waits_for_the_new_deployment() {
+        let host = test_host().await;
+        host.state.modify(|snapshot| snapshot.isolated = true).await;
+        let old_dep = protocol::DeploymentId::parse("dep-1").unwrap();
+        let new_dep = protocol::DeploymentId::parse("dep-2").unwrap();
+        let old_port = free_port().await;
+        let new_port = free_port().await;
+        guest_answers_on(old_port).await;
+
+        host.cache.lock().await.accept(desired_state(|state| {
+            state.instances = vec![desired_instance(|instance| {
+                instance.desired_state = DesiredInstanceState::OnRequest;
+                instance.deployment_id = new_dep.clone();
+            })]
+        }));
+        host.state
+            .put_record(instance_record(|record| {
+                record.on_request = true;
+                record.deployment_id = old_dep;
+                record.state = InstanceState::Running;
+                record.started_at = Some(observed_at());
+                record.guest_ipv4 = Some(crate::domain::health::probe::loopback());
+                record.http_port = old_port;
+            }))
+            .await;
+
+        let replacing = host.state.begin_replace(&app_id(), None);
+        let waker = AppWaker::new(host.arc().clone());
+        let asked_for = app_id();
+        let mut held = std::pin::pin!(waker.wake(&asked_for));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut held)
+                .await
+                .is_err(),
+            "the request was released onto the superseded deployment"
+        );
+
+        host.state.drop_record(&app_id()).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut held)
+                .await
+                .is_err(),
+            "the request was released before the replacement record existed"
+        );
+
+        let mut replacement = booted(new_port, 0);
+        replacement.on_request = true;
+        replacement.deployment_id = new_dep;
+        host.state.put_record(replacement).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut held)
+                .await
+                .is_err(),
+            "the request was released before the replacement answered its port"
+        );
+
+        guest_answers_on(new_port).await;
+        drop(replacing);
+        tokio::time::timeout(Duration::from_secs(2), held)
+            .await
+            .expect("the request remained held after the replacement answered")
+            .expect("served by the replacement");
+        assert!(
+            host.vms.calls().is_empty(),
+            "holding for an in-flight replace boots nothing of its own"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_to_a_deferred_replacement_waits_for_the_superseded_deployment_to_stop() {
+        let host = test_host().await;
+        host.volumes.provision(&desired_volume(|_| {})).await.unwrap();
+        host.state.modify(|snapshot| snapshot.isolated = true).await;
+        let old_dep = protocol::DeploymentId::parse("dep-1").unwrap();
+        let new_dep = protocol::DeploymentId::parse("dep-2").unwrap();
+        let new_port = free_port().await;
+
+        host.cache.lock().await.accept(desired_state(|state| {
+            state.instances = vec![desired_instance(|instance| {
+                instance.desired_state = DesiredInstanceState::OnRequest;
+                instance.defer_until_request = true;
+                instance.deployment_id = new_dep.clone();
+            })]
+        }));
+        // The old deployment is still recorded and active while `apply_stops` is about to stop it.
+        host.vms.set_status(crate::adapters::vm::VmStatus {
+            loaded: true,
+            active: true,
+            failed: false,
+            started_this_boot: true,
+            exit: None,
+        });
+        host.state
+            .put_record(instance_record(|record| {
+                record.on_request = true;
+                record.deployment_id = old_dep;
+                record.state = InstanceState::Running;
+                record.started_at = Some(observed_at());
+            }))
+            .await;
+
+        let replacing = host.state.begin_replace(&app_id(), None);
+        let waker = AppWaker::new(host.arc().clone());
+        let asked_for = app_id();
+        let mut held = std::pin::pin!(waker.wake(&asked_for));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut held)
+                .await
+                .is_err(),
+            "the deferred wake ran while the superseded microVM was still active"
+        );
+        assert!(
+            host.vms.calls().is_empty(),
+            "no wake or boot should run before the superseded deployment is stopped"
+        );
+
+        // `apply_stops` finishes stopping the old VM and stages the new deployment asleep.
+        host.vms.set_status(crate::adapters::vm::VmStatus {
+            loaded: true,
+            active: false,
+            failed: false,
+            started_this_boot: true,
+            exit: Some(crate::adapters::vm::VmExit::Code(0)),
+        });
+        host.state.drop_record(&app_id()).await;
+        host.state
+            .put_record(instance_record(|record| {
+                record.on_request = true;
+                record.deployment_id = new_dep;
+                record.state = InstanceState::Idle;
+                record.stop_requested = true;
+                record.guest_ipv4 = Some(crate::domain::health::probe::loopback());
+                record.http_port = new_port;
+            }))
+            .await;
+        guest_answers_on(new_port).await;
+        drop(replacing);
+
+        tokio::time::timeout(Duration::from_secs(2), held)
+            .await
+            .expect("the deferred wake did not finish after the superseded stop")
+            .expect("woken onto the new deployment");
+        assert!(
+            host.vms.calls().contains(&crate::ports::VmCall::Wake),
+            "once the superseded VM stopped, the waker woke the new deployment: {:?}",
+            host.vms.calls()
         );
     }
 }

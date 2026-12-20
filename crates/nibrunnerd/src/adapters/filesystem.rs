@@ -215,16 +215,22 @@ async fn list(
     app_id: &AppId,
     path: &GuestPath,
 ) -> Result<protocol::DirectoryListing, Refusal> {
-    let record = host.state.record(app_id).await.ok_or_else(|| Refusal::NotHere {
-        app_id: app_id.clone(),
-    })?;
-    if !record.desired_running {
-        return Err(Refusal::Stopped {
+    let replacing = host.state.is_replacing(app_id);
+    let record = host.state.record(app_id).await;
+    let replacing = replacing || host.state.is_replacing(app_id);
+    if let Some(record) = &record {
+        if !record.desired_running {
+            return Err(Refusal::Stopped {
+                app_id: app_id.clone(),
+            });
+        }
+    } else if !replacing {
+        return Err(Refusal::NotHere {
             app_id: app_id.clone(),
         });
     }
     host.state.mark_active(app_id, crate::clock::now_ms()).await;
-    if record.is_idle() || host.state.is_snapshotting(app_id).await {
+    if replacing || record.is_none_or(|record| record.is_idle()) || host.state.is_snapshotting(app_id).await {
         host.waker
             .wake(app_id)
             .await

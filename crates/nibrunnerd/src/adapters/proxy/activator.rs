@@ -114,18 +114,22 @@ impl AppActivator {
     }
 
     async fn answer(&self, app_id: AppId, request: Request<Incoming>) -> (Response<ProxyBody>, Answer) {
-        let Some(record) = self.state.record(&app_id).await else {
-            return (app_is_down(), Answer::Down);
-        };
-        if !record.desired_running {
+        let replacing = self.state.is_replacing(&app_id);
+        let record = self.state.record(&app_id).await;
+        let replacing = replacing || self.state.is_replacing(&app_id);
+        if let Some(record) = &record {
+            if !record.desired_running {
+                return (app_is_down(), Answer::Down);
+            }
+            if !replacing && record.guest_ipv4.is_none() {
+                // No slot was ever handed to this app — a start refused before one existed, such as
+                // this host being laid out for fewer apps than it is asked to run — so there is
+                // nowhere a wake could reach it either.
+                return (app_would_not_start(), Answer::WouldNotStart);
+            }
+        } else if !replacing {
             return (app_is_down(), Answer::Down);
         }
-        let Some(guest_ipv4) = record.guest_ipv4.clone() else {
-            // No slot was ever handed to this app — a start refused before one existed, such as
-            // this host being laid out for fewer apps than it is asked to run — so there is
-            // nowhere a wake could reach it either.
-            return (app_would_not_start(), Answer::WouldNotStart);
-        };
         self.state.mark_active(&app_id, crate::clock::now_ms()).await;
 
         let started = std::time::Instant::now();
@@ -136,13 +140,25 @@ impl AppActivator {
         // the request is handed straight to it rather than waking it onto a health check it is
         // currently failing (which would wait out the whole grace period and then refuse). A guest
         // that is genuinely down still takes the wake path, which for an app the document wants
-        // running is a wait for the guest the pass is bringing up in its place. A guest being
-        // written out is the one exception to answering a port that accepts: it accepts right up
-        // to the pause, and a request handed to it then is paused with it, so it goes to the
-        // waker, which waits for the snapshot and restores from it.
-        let guest = SocketAddr::from((guest_ipv4.addr(), record.http_port.get()));
-        if record.is_idle() || self.state.is_snapshotting(&app_id).await || !accepts_a_connection(guest).await
-        {
+        // running is a wait for the guest the pass is bringing up in its place. Guests being
+        // written out or replaced are the exceptions to answering an open port: they accept right
+        // up to the pause or terminate drain, so requests go to the waker to wait for the restore
+        // or the replacement.
+        let needs_wake = if replacing {
+            true
+        } else {
+            let Some(record) = &record else {
+                return (app_is_down(), Answer::Down);
+            };
+            let Some(guest_ipv4) = record.guest_ipv4.as_ref() else {
+                return (app_would_not_start(), Answer::WouldNotStart);
+            };
+            let guest = SocketAddr::from((guest_ipv4.addr(), record.http_port.get()));
+            record.is_idle()
+                || self.state.is_snapshotting(&app_id).await
+                || !accepts_a_connection(guest).await
+        };
+        if needs_wake {
             if let Err(refusal) = self.waker.wake(&app_id).await {
                 match refusal {
                     WakeRefusal::NoRoom { shortfall_mib } => {
@@ -554,6 +570,47 @@ mod tests {
         let response = response.await;
         assert_eq!(response.status(), 200);
         assert_eq!(response.text().await.unwrap(), "answered once restored\n");
+    }
+
+    #[tokio::test]
+    async fn a_request_to_a_guest_being_replaced_waits_for_the_wake_rather_than_the_draining_port() {
+        let state = HostState::shared();
+        guest(&state, InstanceState::Running, "answered by old guest\n").await;
+        let replacing = state.begin_replace(&app_id(), None);
+        let waker = HoldingWaker::new();
+        let activator = AppActivator::new(state.clone(), waker.clone(), Arc::default());
+        let host_port = serving(&activator, &app_id()).await;
+
+        let mut response = std::pin::pin!(get(host_port));
+        let answered = tokio::time::timeout(std::time::Duration::from_millis(100), &mut response).await;
+        assert!(
+            answered.is_err(),
+            "the request hit the draining old guest instead of waiting for the replacement"
+        );
+        assert_eq!(waker.woken.load(Ordering::SeqCst), 1);
+
+        // Simulate the brief drop_record gap before the replacement guest is recorded.
+        state.drop_record(&app_id()).await;
+        let mut second = std::pin::pin!(get(host_port));
+        let answered_during_gap =
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut second).await;
+        assert!(
+            answered_during_gap.is_err(),
+            "a request during the record swap got an immediate 503 instead of waiting"
+        );
+        assert_eq!(waker.woken.load(Ordering::SeqCst), 2);
+
+        guest(&state, InstanceState::Running, "answered by replacement\n").await;
+        drop(replacing);
+        waker.let_through();
+        waker.let_through();
+
+        let first_response = response.await;
+        assert_eq!(first_response.status(), 200);
+        assert_eq!(first_response.text().await.unwrap(), "answered by replacement\n");
+        let second_response = second.await;
+        assert_eq!(second_response.status(), 200);
+        assert_eq!(second_response.text().await.unwrap(), "answered by replacement\n");
     }
 
     #[tokio::test]

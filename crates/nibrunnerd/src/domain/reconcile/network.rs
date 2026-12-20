@@ -13,10 +13,13 @@ pub async fn forwarded_instances(host: &Host) -> Vec<ForwardedInstance> {
     let snapshot = host.state.snapshot().await;
     let mut forwarded = Vec::new();
     for record in snapshot.records.values() {
-        // A guest being written out reads as Running until the snapshot lands, and is paused for
-        // most of that. Its port is the activator's meanwhile, so that a request finding it is
-        // held for the restore rather than connected to nothing.
-        if record.state != InstanceState::Running || snapshot.snapshotting.contains(&record.app_id) {
+        // A guest being written out or replaced reads as Running until its stop or snapshot lands.
+        // Its port belongs to the activator meanwhile so requests wait for the restore or the
+        // replacement instead of hitting a paused or draining guest.
+        if record.state != InstanceState::Running
+            || snapshot.snapshotting.contains(&record.app_id)
+            || host.state.is_replacing(&record.app_id)
+        {
             continue;
         }
         let Some(slot) = host.slot_of(&record.app_id).await else {
@@ -97,7 +100,15 @@ pub async fn apply_activators(host: &Arc<Host>) {
 }
 
 pub async fn apply_routes(host: &Host) {
-    let routes = renderable_routes(&host.state.records().await);
+    let mut routes = renderable_routes(&host.state.records().await);
+    // Keep a replacing app's route across the brief window after `drop_record` so concurrent
+    // status refreshes do not answer 404 before the replacement record is written.
+    let held = host.state.replacing_routes();
+    if !held.is_empty() {
+        routes.retain(|route| !held.contains_key(&route.app_id));
+        routes.extend(held.into_values());
+        routes.sort_by(|left, right| left.app_id.cmp(&right.app_id));
+    }
     let table = RouteTable::from_targets(&routes);
     host.router.apply(table).await;
     if let Some(proxy) = &host.http_proxy {
@@ -354,6 +365,47 @@ mod tests {
         );
 
         host.state.drop_record(&app_id()).await;
+        apply_routes(&host).await;
+        assert!(host.router.routes().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_guest_being_replaced_is_not_forwarded_though_its_record_still_reads_running() {
+        let host = test_host().await;
+        host.slot_for(&app_id()).await.unwrap();
+        host.state.put_record(instance_record(|_| {})).await;
+
+        let replacing = host.state.begin_replace(&app_id(), None);
+        assert!(forwarded_instances(&host).await.is_empty());
+
+        drop(replacing);
+        assert_eq!(forwarded_instances(&host).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_replacing_app_keeps_its_route_while_its_record_is_dropped() {
+        let host = test_host().await;
+        let slot = host.slot_for(&app_id()).await.unwrap();
+        let next_deployment = protocol::DeploymentId::parse("dep-2").unwrap();
+        let held_route = crate::domain::report::routes::RouteTarget {
+            app_id: app_id(),
+            deployment_id: next_deployment,
+            hostnames: vec![app_hostname()],
+            host_port: slot.host_port,
+            access: protocol::AccessPolicy::Public,
+        };
+        let replacing = host.state.begin_replace(&app_id(), Some(held_route));
+
+        apply_routes(&host).await;
+        assert_eq!(
+            host.router
+                .routes()
+                .await
+                .port_for(app_hostname().hostname.as_str()),
+            Some(slot.host_port)
+        );
+
+        drop(replacing);
         apply_routes(&host).await;
         assert!(host.router.routes().await.is_empty());
     }

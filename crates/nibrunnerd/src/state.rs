@@ -10,6 +10,7 @@ use tokio::sync::{Notify, OwnedMutexGuard, RwLock};
 
 use crate::domain::backoff::AttemptWindow;
 use crate::domain::metrics::converge::Deploy;
+use crate::domain::report::routes::RouteTarget;
 use crate::domain::report::InstanceRecord;
 
 #[derive(Debug, Default, Clone)]
@@ -56,6 +57,48 @@ pub type SharedState = Arc<HostState>;
 
 type Transitions = BTreeMap<AppId, Arc<tokio::sync::Mutex<()>>>;
 type GuestOperations = Arc<Mutex<BTreeMap<AppId, usize>>>;
+type Replacements = Arc<Mutex<BTreeMap<AppId, (usize, Option<RouteTarget>)>>>;
+
+pub struct ReplacingApp {
+    replacements: Replacements,
+    app_id: AppId,
+}
+
+impl ReplacingApp {
+    fn new(replacements: Replacements, app_id: &AppId, route: Option<RouteTarget>) -> Self {
+        {
+            let mut active = replacements
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = active.entry(app_id.clone()).or_insert((0, None));
+            entry.0 += 1;
+            entry.1 = route;
+        }
+        Self {
+            replacements,
+            app_id: app_id.clone(),
+        }
+    }
+
+    pub fn app_id(&self) -> &AppId {
+        &self.app_id
+    }
+}
+
+impl Drop for ReplacingApp {
+    fn drop(&mut self) {
+        let mut active = self
+            .replacements
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((count, _)) = active.get_mut(&self.app_id) {
+            *count -= 1;
+            if *count == 0 {
+                active.remove(&self.app_id);
+            }
+        }
+    }
+}
 
 pub struct GuestActivity {
     operations: GuestOperations,
@@ -104,6 +147,7 @@ pub struct HostState {
     transitions: Mutex<Transitions>,
     guest_operations: GuestOperations,
     guest_starts: GuestOperations,
+    replacements: Replacements,
 }
 
 impl HostState {
@@ -115,6 +159,7 @@ impl HostState {
             transitions: Mutex::new(BTreeMap::new()),
             guest_operations: Arc::new(Mutex::new(BTreeMap::new())),
             guest_starts: Arc::new(Mutex::new(BTreeMap::new())),
+            replacements: Arc::new(Mutex::new(BTreeMap::new())),
         })
     }
 
@@ -154,6 +199,26 @@ impl HostState {
 
     pub fn has_guest_start(&self, app_id: &AppId) -> bool {
         GuestActivity::is_held(&self.guest_starts, app_id)
+    }
+
+    pub fn begin_replace(&self, app_id: &AppId, route: Option<RouteTarget>) -> ReplacingApp {
+        ReplacingApp::new(self.replacements.clone(), app_id, route)
+    }
+
+    pub fn is_replacing(&self, app_id: &AppId) -> bool {
+        self.replacements
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(app_id)
+    }
+
+    pub fn replacing_routes(&self) -> BTreeMap<AppId, RouteTarget> {
+        self.replacements
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .filter_map(|(app_id, (_, route))| route.clone().map(|route| (app_id.clone(), route)))
+            .collect()
     }
 
     pub async fn records(&self) -> Vec<InstanceRecord> {

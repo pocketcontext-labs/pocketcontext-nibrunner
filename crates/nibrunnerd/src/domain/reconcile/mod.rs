@@ -79,6 +79,39 @@ async fn sync_desired(host: &Host, desired: &HostDesiredState) {
     }
 }
 
+async fn begin_replacements(host: &Host, plan: &ReconcilePlan) -> Vec<crate::state::ReplacingApp> {
+    let mut guards = Vec::new();
+    for action in &plan.instances {
+        let InstancePlan::Replace { desired } = action else {
+            continue;
+        };
+        if desired.defer_until_request
+            && host
+                .state
+                .record(&desired.app_id)
+                .await
+                .is_some_and(|record| record.deployment_id == desired.deployment_id)
+        {
+            continue;
+        }
+        let route = if desired.hostnames.is_empty() {
+            None
+        } else {
+            host.slot_of(&desired.app_id)
+                .await
+                .map(|slot| crate::domain::report::routes::RouteTarget {
+                    app_id: desired.app_id.clone(),
+                    deployment_id: desired.deployment_id.clone(),
+                    hostnames: desired.hostnames.clone(),
+                    host_port: slot.host_port,
+                    access: desired.access.clone(),
+                })
+        };
+        guards.push(host.state.begin_replace(&desired.app_id, route));
+    }
+    guards
+}
+
 async fn apply_stops(host: &Host, plan: &ReconcilePlan) {
     for action in &plan.instances {
         let app_id = match action {
@@ -273,7 +306,18 @@ pub async fn reconcile(host: &Arc<Host>, desired: &HostDesiredState, trigger: Tr
         .modify(|snapshot| snapshot.deferred_work = plan.has_deferred_work())
         .await;
     sync_desired(host, desired).await;
+    let replacing = begin_replacements(host, &plan).await;
     network::apply_routes(host).await;
+    if !replacing.is_empty() {
+        // Hand replacing apps' ports to the activator before stopping their old microVMs, so
+        // requests wait for the replacement rather than reaching a draining terminate hook.
+        network::apply_activators(host).await;
+        network::apply_network(host).await;
+        for guard in &replacing {
+            host.close_http_connections_to(guard.app_id()).await;
+            host.activator.close_connections_to(guard.app_id()).await;
+        }
+    }
 
     let prefetch = instances::prefetch_layers(host, &plan);
     let stops = apply_stops(host, &plan);
@@ -294,6 +338,7 @@ pub async fn reconcile(host: &Arc<Host>, desired: &HostDesiredState, trigger: Tr
     network::apply_activators(host).await;
     network::apply_network(host).await;
     apply_starts(host, &plan).await;
+    drop(replacing);
     volumes::apply_teardowns(host, &plan).await;
     checkpoints::apply_checkpoints(host, &plan).await;
     exports::apply_exports(host, &plan, trigger).await;
@@ -674,6 +719,112 @@ mod tests {
             rulesets_loaded(&host).len(),
             2,
             "an app that slept is Idle, which the ruleset already left out"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_port_is_the_activators_before_a_replaced_guest_is_stopped() {
+        let _serial = ONE_HOST_AT_A_TIME.lock().await;
+        let mut host = test_host().await;
+        let (held, spy) = mocks::vmm_holding_stops();
+        Arc::get_mut(&mut host.host)
+            .expect("nothing else holds this host yet")
+            .vms = held.clone();
+        host.vms = spy;
+        let slot = host.slot_for(&app_id()).await.unwrap();
+        let old_dep = protocol::DeploymentId::parse("dep-1").unwrap();
+        let new_dep = protocol::DeploymentId::parse("dep-2").unwrap();
+        host.vms.set_status(running_vm());
+        host.state
+            .put_record(instance_record(|record| {
+                record.on_request = true;
+                record.deployment_id = old_dep;
+                record.host_port = Some(slot.host_port);
+            }))
+            .await;
+        network::apply_network(&host).await;
+        assert!(forwards_the_guest(&rulesets_loaded(&host)[0]));
+
+        let desired = desired_state(|state| {
+            state.volumes = vec![desired_volume(|_| {})];
+            state.instances = vec![desired_instance(|instance| {
+                instance.desired_state = DesiredInstanceState::OnRequest;
+                instance.deployment_id = new_dep.clone();
+                instance.hostnames = vec![app_hostname()];
+            })];
+        });
+        let replacing = tokio::spawn({
+            let host = host.arc().clone();
+            async move { reconcile(&host, &desired, Trigger::Change).await }
+        });
+        held.held_up(1).await;
+
+        assert!(
+            host.state.is_replacing(&app_id()),
+            "the app should be marked replacing while its old guest stops"
+        );
+        let loaded = rulesets_loaded(&host);
+        assert!(
+            loaded.len() >= 2,
+            "the ruleset was not reloaded before stopping the replaced guest"
+        );
+        assert!(
+            !forwards_the_guest(loaded.last().unwrap()),
+            "the old guest's port was still forwarded when stop began"
+        );
+        assert_eq!(
+            host.router
+                .routes()
+                .await
+                .port_for(app_hostname().hostname.as_str()),
+            Some(slot.host_port),
+            "the app's hostname must stay routed to the activator during replacement"
+        );
+
+        held.let_through(1);
+        replacing.await.unwrap();
+        assert!(!host.state.is_replacing(&app_id()));
+        assert_eq!(host.state.record(&app_id()).await.unwrap().deployment_id, new_dep);
+    }
+
+    #[tokio::test]
+    async fn stopping_an_app_does_not_mark_it_replacing() {
+        let _serial = ONE_HOST_AT_A_TIME.lock().await;
+        let mut host = test_host().await;
+        let (held, spy) = mocks::vmm_holding_stops();
+        Arc::get_mut(&mut host.host)
+            .expect("nothing else holds this host yet")
+            .vms = held.clone();
+        host.vms = spy;
+        host.slot_for(&app_id()).await.unwrap();
+        host.vms.set_status(running_vm());
+        host.state
+            .put_record(instance_record(|record| record.on_request = true))
+            .await;
+        network::apply_network(&host).await;
+
+        let desired = desired_state(|state| {
+            state.volumes = vec![desired_volume(|_| {})];
+            state.instances = vec![desired_instance(|instance| {
+                instance.desired_state = DesiredInstanceState::Stopped;
+            })];
+        });
+        let stopping = tokio::spawn({
+            let host = host.arc().clone();
+            async move { reconcile(&host, &desired, Trigger::Change).await }
+        });
+        held.held_up(1).await;
+
+        assert!(
+            !host.state.is_replacing(&app_id()),
+            "stopping or moving an app off this node must not hold requests as a replacement"
+        );
+
+        held.let_through(1);
+        stopping.await.unwrap();
+        assert_eq!(
+            host.state.record(&app_id()).await.unwrap().state,
+            InstanceState::Stopped
         );
     }
 
