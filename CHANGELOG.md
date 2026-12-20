@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.6] - 2026-12-20
+
+### Fixes
+
+- **host-services:** Raise the per-app host-services connection limit from 32 to 256 (host limit 512 to 2048) in `nibrunnerd` and `64` to `256` (with `RLIMIT_NOFILE` raise) in the guest S3 bridge so Litestream L2 compaction can open all uncompacted L1 objects concurrently without deadlocking; log per-app limit refusals at `WARN` and return `HTTP/1.1 503 Service Unavailable` with `Retry-After: 1` instead of closing with a silent EOF
+
 ## [2026.12.5] - 2026-12-20
 
 ### Fixes
