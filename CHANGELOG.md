@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.5] - 2026-12-20
+
+### Fixes
+
+- **proxy:** Hold HTTP requests in the activator during in-place deployment replacements (`InstancePlan::Replace`) by switching nftables to the activator before stopping the superseded guest, preserving routes across record swaps, and waiting for the new deployment to answer instead of returning immediate 502/503 responses (while keeping `InstancePlan::Stop` immediate for cross-node moves)
+
 ## [2026.12.4] - 2026-12-19
 
 ### Features
