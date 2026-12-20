@@ -15,7 +15,7 @@ guest-contract.workspace = true
 libc.workspace = true
 hex.workspace = true
 thiserror.workspace = true
-nix = { version = "0.30", features = ["mount", "signal", "process", "fs", "socket", "user", "time", "poll"] }
+nix = { version = "0.30", features = ["mount", "signal", "process", "fs", "resource", "socket", "user", "time", "poll"] }
 
 [dev-dependencies]
 tempfile.workspace = true

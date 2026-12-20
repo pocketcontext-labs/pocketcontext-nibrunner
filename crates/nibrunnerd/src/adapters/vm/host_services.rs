@@ -17,9 +17,13 @@ use tokio::time::timeout;
 use super::process::VmProcesses;
 use crate::desired::DesiredStateCache;
 
-const CONNECTIONS_PER_APP: usize = 32;
-const CONNECTIONS_PER_HOST: usize = 512;
+// Litestream L2 compaction opens every uncompacted L1 object concurrently, so 32 was too small
+// once an app accumulated more than 32 five-minute L1 files across a 4h compaction window.
+const CONNECTIONS_PER_APP: usize = 256;
+const CONNECTIONS_PER_HOST: usize = 2048;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const S3_OVERLOADED_RESPONSE: &[u8] =
+    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nRetry-After: 1\r\nConnection: close\r\n\r\n";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Service {
@@ -68,6 +72,7 @@ struct Relay {
     service: PathBuf,
     cache: Arc<Mutex<DesiredStateCache>>,
     host: Arc<Semaphore>,
+    per_app_limit: usize,
 }
 
 struct Guest {
@@ -151,9 +156,19 @@ impl Relay {
 
     async fn serve(self: Arc<Self>, guest: Arc<Guest>, kind: Service, mut socket: UnixStream) {
         let Some(permits) = self.permits(&guest) else {
-            tracing::debug!(app_id = %guest.app, "host service connection refused: too many open");
-            if kind == Service::SignInEmail {
-                let _ = socket.try_write(b"{\"status\":\"throttled\"}\n");
+            tracing::warn!(
+                app_id = %guest.app,
+                limit = self.per_app_limit,
+                "host service connection refused: too many open"
+            );
+            match kind {
+                Service::S3 => {
+                    let _ = timeout(Duration::from_secs(1), socket.write_all(S3_OVERLOADED_RESPONSE)).await;
+                    let _ = socket.shutdown().await;
+                }
+                Service::SignInEmail => {
+                    let _ = socket.try_write(b"{\"status\":\"throttled\"}\n");
+                }
             }
             return;
         };
@@ -202,6 +217,15 @@ impl HostServicesForwarder {
     }
 
     pub(crate) fn new(service: Option<PathBuf>, cache: Arc<Mutex<DesiredStateCache>>) -> Self {
+        Self::with_limits(service, cache, CONNECTIONS_PER_APP, CONNECTIONS_PER_HOST)
+    }
+
+    fn with_limits(
+        service: Option<PathBuf>,
+        cache: Arc<Mutex<DesiredStateCache>>,
+        per_app_limit: usize,
+        host_limit: usize,
+    ) -> Self {
         let Some(service) = service else {
             return Self::disabled();
         };
@@ -209,7 +233,8 @@ impl HostServicesForwarder {
             relay: Some(Arc::new(Relay {
                 service,
                 cache,
-                host: Arc::new(Semaphore::new(CONNECTIONS_PER_HOST)),
+                host: Arc::new(Semaphore::new(host_limit)),
+                per_app_limit,
             })),
             listeners: Mutex::default(),
         }
@@ -238,7 +263,7 @@ impl HostServicesForwarder {
             app: app.clone(),
             deployment: deployment.clone(),
             processes,
-            connections: Arc::new(Semaphore::new(CONNECTIONS_PER_APP)),
+            connections: Arc::new(Semaphore::new(relay.per_app_limit)),
             grants: std::sync::Mutex::default(),
         });
         let mut changes = {

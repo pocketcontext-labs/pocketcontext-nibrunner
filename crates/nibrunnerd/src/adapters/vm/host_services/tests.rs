@@ -18,11 +18,15 @@ struct Fixture {
 }
 
 async fn fixture(apps: &[(&str, bool)]) -> Fixture {
+    fixture_with_limits(apps, CONNECTIONS_PER_APP, CONNECTIONS_PER_HOST).await
+}
+
+async fn fixture_with_limits(apps: &[(&str, bool)], per_app: usize, per_host: usize) -> Fixture {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let service_path = root.path().join("service.sock");
     let service = UnixListener::bind(&service_path).unwrap();
     let cache = Arc::new(Mutex::new(DesiredStateCache::new()));
-    let forwarder = HostServicesForwarder::new(Some(service_path), cache.clone());
+    let forwarder = HostServicesForwarder::with_limits(Some(service_path), cache.clone(), per_app, per_host);
     let processes = VmProcesses::new(root.path().to_owned());
     let mut desired = desired_state(|s| s.instances.clear());
     for (name, enabled) in apps {
@@ -267,4 +271,39 @@ async fn a_mail_only_guest_reaches_the_agent_on_its_own_mail_channel() {
     line.clear();
     client.read_to_string(&mut line).await.unwrap();
     assert_eq!(line, "{\"status\":\"accepted\"}\n");
+}
+
+#[tokio::test]
+async fn a_guest_exceeding_the_connection_limit_receives_service_unavailable() {
+    assert_eq!(CONNECTIONS_PER_APP, 256);
+    assert_eq!(CONNECTIONS_PER_HOST, 2048);
+    let limit = 4;
+    let f = fixture_with_limits(&[("alpha", true)], limit, 16).await;
+    let jail = f.root.path().join("alpha");
+    let mut held_clients = Vec::with_capacity(limit);
+    let mut held_services = Vec::with_capacity(limit);
+    for _ in 0..limit {
+        let client = guest(&jail).await;
+        let (service, _) = timeout(CONNECT_TIMEOUT, f.service.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        held_clients.push(client);
+        held_services.push(service);
+    }
+
+    let mut overflow = guest(&jail).await;
+    let mut reply = String::new();
+    timeout(Duration::from_secs(2), overflow.read_to_string(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reply.starts_with("HTTP/1.1 503 Service Unavailable\r\n"));
+    assert!(reply.contains("Retry-After: 1\r\n"));
+
+    drop(held_clients.pop());
+    drop(held_services.pop());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(f.reaches_the_service("alpha").await);
+    f.forwarder.detach(&AppId::parse("alpha").unwrap()).await;
 }

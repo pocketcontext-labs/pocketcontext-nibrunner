@@ -10,10 +10,15 @@ use guest_contract::vsock::{
     HOST_SERVICES_PORT, S3_BRIDGE_ACCESS_KEY_ID, S3_BRIDGE_ADDRESS, S3_BRIDGE_ENDPOINT,
     S3_BRIDGE_SECRET_ACCESS_KEY,
 };
+use nix::sys::resource::{getrlimit, setrlimit, Resource};
 use nix::sys::socket::{connect, socket, AddressFamily, SockFlag, SockType, VsockAddr};
 use nix::unistd::{ForkResult, Pid};
 
-const MAX_CONNECTIONS: usize = 64;
+// Match the host forwarder's per-app limit so concurrent Litestream compaction reads are not
+// truncated inside the guest bridge.
+const MAX_CONNECTIONS: usize = 256;
+const OVERLOADED_RESPONSE: &[u8] =
+    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nRetry-After: 1\r\nConnection: close\r\n\r\n";
 
 // Every way the tenant could name another credential or endpoint is replaced, so the SDK's chain
 // can only find the bridge and its placeholder keys.
@@ -83,6 +88,7 @@ pub(super) fn start(config: &InstanceConfig) -> Option<Pid> {
         Ok(ForkResult::Parent { child }) => Some(child),
         Ok(ForkResult::Child) => {
             let _ = nix::sys::signal::SigSet::all().thread_unblock();
+            raise_fd_limit();
             serve(&listener, vsock_to_host)
         }
         Err(error) => {
@@ -92,14 +98,36 @@ pub(super) fn start(config: &InstanceConfig) -> Option<Pid> {
     }
 }
 
+// Each relayed connection holds 4 fds (client/host read+write dupes), so PID 1's default soft
+// limit of 1024 would hit EMFILE before MAX_CONNECTIONS is reached.
+fn raise_fd_limit() {
+    let needed = (MAX_CONNECTIONS * 4 + 64) as u64;
+    if let Ok((soft, hard)) = getrlimit(Resource::RLIMIT_NOFILE) {
+        let target = hard.max(needed);
+        if soft < target {
+            let _ = setrlimit(Resource::RLIMIT_NOFILE, target, target);
+        }
+    }
+}
+
 fn serve(listener: &TcpListener, upstream: fn() -> io::Result<OwnedFd>) -> ! {
+    serve_with_limit(listener, upstream, MAX_CONNECTIONS)
+}
+
+fn serve_with_limit(
+    listener: &TcpListener,
+    upstream: fn() -> io::Result<OwnedFd>,
+    max_connections: usize,
+) -> ! {
     let active = Arc::new(AtomicUsize::new(0));
     loop {
-        let Ok((client, _)) = listener.accept() else {
+        let Ok((mut client, _)) = listener.accept() else {
             continue;
         };
-        if active.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
+        if active.fetch_add(1, Ordering::AcqRel) >= max_connections {
             active.fetch_sub(1, Ordering::AcqRel);
+            let _ = client.set_nonblocking(true);
+            let _ = client.write_all(OVERLOADED_RESPONSE);
             continue;
         }
         let active = active.clone();
@@ -223,5 +251,38 @@ mod tests {
         client.read_to_string(&mut reply).unwrap();
         assert_eq!(reply, "reply to request");
         service.join().unwrap();
+    }
+
+    #[test]
+    fn the_bridge_returns_service_unavailable_when_connections_are_exhausted() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("host-limit.sock");
+        let host = UnixListener::bind(&path).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        static LIMIT_HOST: OnceLock<std::path::PathBuf> = OnceLock::new();
+        LIMIT_HOST.set(path).unwrap();
+        fn limit_upstream() -> io::Result<OwnedFd> {
+            Ok(OwnedFd::from(UnixStream::connect(
+                LIMIT_HOST.get().expect("host path set"),
+            )?))
+        }
+        std::thread::spawn(move || serve_with_limit(&listener, limit_upstream, 2));
+
+        let c1 = TcpStream::connect(address).unwrap();
+        let (s1, _) = host.accept().unwrap();
+        let c2 = TcpStream::connect(address).unwrap();
+        let (s2, _) = host.accept().unwrap();
+
+        let mut overflow = TcpStream::connect(address).unwrap();
+        let mut reply = String::new();
+        overflow.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 503 Service Unavailable\r\n"));
+        assert!(reply.contains("Retry-After: 1\r\n"));
+
+        drop(c1);
+        drop(s1);
+        drop(c2);
+        drop(s2);
     }
 }
